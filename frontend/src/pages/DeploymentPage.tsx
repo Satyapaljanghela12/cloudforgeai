@@ -5,6 +5,9 @@ import { deploymentService } from '../services/deploymentService';
 import { githubService } from '../services/githubService';
 import type { Deployment } from '../services/deploymentService';
 import type { Project } from '../types';
+import GitHubProjectView from '../features/deployments/GitHubProjectView';
+import RepairHistory from '../features/deployments/RepairHistory';
+import CustomDomains from '../features/deployments/CustomDomains';
 
 /**
  * DeploymentPage — Vercel/Railway-style deployment dashboard.
@@ -25,7 +28,7 @@ import type { Project } from '../types';
 type Step = { label: string; status: 'pending' | 'running' | 'done' | 'failed' };
 
 const DEPLOY_STEPS: Step[] = [
-  { label: 'Connecting to GitHub',  status: 'pending' },
+  { label: 'Preparing deployment',  status: 'pending' },
   { label: 'Preparing project files', status: 'pending' },
   { label: 'Building Docker image', status: 'pending' },
   { label: 'Starting container',    status: 'pending' },
@@ -33,7 +36,32 @@ const DEPLOY_STEPS: Step[] = [
   { label: 'Generating live URL',   status: 'pending' },
 ];
 
+/**
+ * Projects imported from GitHub get the Vercel-style view (Overview / Deployments /
+ * Settings). Projects created in the IDE keep the original deploy page below.
+ */
 export default function DeploymentPage() {
+  const { id: projectId } = useParams<{ id: string }>();
+  const [source, setSource] = useState<'ide' | 'github' | null>(null);
+
+  useEffect(() => {
+    if (!projectId) return;
+    deploymentService.getSource(projectId)
+      .then(s => setSource(s.source))
+      .catch(() => setSource('ide'));
+  }, [projectId]);
+
+  if (!source) {
+    return (
+      <div className="min-h-screen bg-gray-950 flex items-center justify-center">
+        <div className="w-6 h-6 border-2 border-indigo-500 border-t-transparent rounded-full animate-spin" />
+      </div>
+    );
+  }
+  return source === 'github' ? <GitHubProjectView /> : <IdeDeploymentPage />;
+}
+
+function IdeDeploymentPage() {
   const { id: projectId } = useParams<{ id: string }>();
   const navigate = useNavigate();
 
@@ -54,19 +82,34 @@ export default function DeploymentPage() {
 
   useEffect(() => {
     if (!projectId) return;
+    let cancelled = false;
     Promise.all([
       projectService.getProject(projectId),
       deploymentService.list(projectId),
       githubService.getStatus(),
       githubService.getGitStatus(projectId),
     ]).then(([proj, deps, ghStatus, { linkedRepo: repo }]) => {
+      if(cancelled) return;
       setProject(proj);
       setDeployments(deps);
       setGithubConnected(ghStatus.connected);
       setGithubLogin(ghStatus.login);
       setLinkedRepo(repo?.githubRepo ?? null);
+      setLiveUrl(deps.find(d=>d.status==='running')?.url ?? null);
+      const latest=deps[0];
+      if (latest && (latest.status==='pending'||latest.status==='building')) {
+        setDeploying(true);
+        stopStreamRef.current=deploymentService.streamLogs(latest.id,msg=>setLogs(prev=>[...prev,msg]),(status,url)=>{
+          setDeploying(false);
+          if(status==='running') setLiveUrl(url);
+          deploymentService.list(projectId).then(setDeployments).catch(()=>{});
+        });
+      } else if(latest) {
+        deploymentService.getLogs(latest.id).then(r=>{if(!cancelled) setLogs(r.logs.map(l=>l.message));}).catch(()=>{});
+      }
     }).catch(() => navigate('/dashboard'))
       .finally(() => setLoading(false));
+    return ()=>{cancelled=true;stopStreamRef.current?.();};
   }, [projectId, navigate]);
 
   useEffect(() => {
@@ -103,22 +146,19 @@ export default function DeploymentPage() {
         (msg) => {
           setLogs(prev => [...prev, msg]);
 
-          // Map log messages to visual steps
-          if (msg.includes('Dockerfile generated') || msg.includes('Files:')) {
-            if (currentStep === 1) { advanceStep(1, 'done'); advanceStep(2, 'running'); currentStep = 2; }
-          }
-          if (msg.includes('Image built') || msg.includes('Building image')) {
-            if (currentStep === 2) { /* still building */ }
-          }
-          if (msg.includes('Container started')) {
-            advanceStep(2, 'done'); advanceStep(3, 'done'); advanceStep(4, 'running'); currentStep = 4;
-          }
-          if (msg.includes('health check')) {
-            if (currentStep === 4) { advanceStep(4, 'running'); currentStep = 4; }
-          }
-          if (msg.includes('Deployment live at') || msg.includes('Deployment successful')) {
-            advanceStep(4, 'done'); advanceStep(5, 'running'); currentStep = 5;
-          }
+          // Map log messages to visual steps. Covers both the VM deploy and the
+          // local deploy messages. Steps only move forward, never back.
+          const moveTo = (target: number) => {
+            if (target <= currentStep) return;
+            for (let i = currentStep; i < target; i++) advanceStep(i, 'done');
+            advanceStep(target, 'running');
+            currentStep = target;
+          };
+          const m = msg.toLowerCase();
+          if (m.includes('building docker image') || m.includes('building image') || m.includes('dockerfile generated')) moveTo(2);
+          if (m.includes('docker image built') || m.includes('image built') || m.includes('starting container')) moveTo(3);
+          if (m.includes('container started') || m.includes('health check')) moveTo(4);
+          if (m.includes('health check passed') || m.includes('deployment live') || m.includes('deployment successful')) moveTo(5);
         },
         (status, url) => {
           if (status === 'running' && url) {
@@ -192,6 +232,8 @@ export default function DeploymentPage() {
           </p>
         </div>
 
+        {projectId && <CustomDomains key={projectId} projectId={projectId} productionId={deployments.find(d => d.status === 'running')?.id} />}
+
         {/* GitHub connection status */}
         <div className="bg-gray-900 border border-gray-800 rounded-xl p-5">
           <h2 className="font-semibold mb-3 flex items-center gap-2">
@@ -210,14 +252,14 @@ export default function DeploymentPage() {
                       {linkedRepo} ↗
                     </a>
                   ) : (
-                    <p className="text-xs text-gray-500">No repository linked yet — will be created on first deploy</p>
+                    <p className="text-xs text-gray-500">Repairs use this project’s internal Git history.</p>
                   )}
                 </div>
               </div>
             </div>
           ) : (
             <div className="flex items-center justify-between">
-              <p className="text-sm text-gray-400">Connect GitHub to enable deployments</p>
+              <p className="text-sm text-gray-400">Connect GitHub to publish validated repairs to a linked repository.</p>
               <button
                 onClick={() => githubService.startOAuth()}
                 className="text-sm bg-gray-800 hover:bg-gray-700 border border-gray-700 px-4 py-2 rounded-lg transition-colors flex items-center gap-2">
@@ -239,13 +281,13 @@ export default function DeploymentPage() {
             </div>
             <button
               onClick={handleDeploy}
-              disabled={deploying || !githubConnected}
+              disabled={deploying}
               className="flex items-center gap-2 px-5 py-2.5 rounded-lg font-medium text-sm transition-all"
               style={{
-                background: deploying || !githubConnected ? '#374151' : 'linear-gradient(135deg, #4f46e5, #7c3aed)',
-                color: deploying || !githubConnected ? '#6b7280' : '#fff',
-                cursor: deploying || !githubConnected ? 'not-allowed' : 'pointer',
-                boxShadow: deploying || !githubConnected ? 'none' : '0 0 20px rgba(79,70,229,0.4)',
+                background: deploying ? '#374151' : 'linear-gradient(135deg, #4f46e5, #7c3aed)',
+                color: deploying ? '#6b7280' : '#fff',
+                cursor: deploying ? 'not-allowed' : 'pointer',
+                boxShadow: deploying ? 'none' : '0 0 20px rgba(79,70,229,0.4)',
               }}>
               {deploying ? (
                 <><span className="w-4 h-4 border-2 border-current border-t-transparent rounded-full animate-spin" />
@@ -308,6 +350,7 @@ export default function DeploymentPage() {
         )}
 
         {/* Build log */}
+        <RepairHistory logs={logs} />
         {logs.length > 0 && (
           <div className="bg-gray-900 border border-gray-800 rounded-xl overflow-hidden">
             <div className="px-4 py-2.5 border-b border-gray-800 flex items-center justify-between">
@@ -317,7 +360,7 @@ export default function DeploymentPage() {
             <div ref={logsRef}
               className="p-4 overflow-y-auto max-h-64 font-mono text-xs"
               style={{ background: '#0a0a0f' }}>
-              {logs.map((log, i) => (
+              {logs.filter(log=>!log.startsWith('[repair] ')).map((log, i) => (
                 <div key={i} style={{
                   color: log.startsWith('✓') || log.includes('successfully') ? '#4ade80' :
                          log.startsWith('✗') || log.toLowerCase().includes('error') || log.toLowerCase().includes('failed') ? '#f87171' :
@@ -359,6 +402,10 @@ export default function DeploymentPage() {
                     }`}>
                       {d.status}
                     </span>
+                    <button disabled={deploying} className="text-xs text-gray-300 hover:underline"
+                      onClick={() => deploymentService.getLogs(d.id).then(r=>setLogs(r.logs.map(l=>l.message))).catch(e=>setDeployError(e.message))}>
+                      View history
+                    </button>
                     {d.url && d.status === 'running' && (
                       <a href={d.url} target="_blank" rel="noopener noreferrer"
                         className="text-xs text-indigo-400 hover:text-indigo-300 font-mono">

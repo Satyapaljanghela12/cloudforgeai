@@ -1,5 +1,6 @@
 import { projectRepository, Project } from '../repositories/projectRepository';
 import { ApiError } from '../utils/ApiError';
+import { queryOne } from '../db/query';
 
 /**
  * Project service — business logic for project management.
@@ -69,6 +70,8 @@ export const projectService = {
   async deleteProject(id: string, userId: string): Promise<void> {
     // Verify ownership first — throws 404 if not found or not owned
     await projectService.getProject(id, userId);
+    const routed = await queryOne("SELECT 1 FROM project_domains WHERE project_id=$1 AND status <> 'pending' LIMIT 1", [id]);
+    if (routed) throw ApiError.conflict('Remove the project’s custom domains before deleting it.');
     await projectRepository.softDelete(id, userId);
   },
 };

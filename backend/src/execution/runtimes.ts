@@ -62,16 +62,9 @@ export const RUNTIMES: Record<string, Runtime> = {
   react: {
     language: 'react',
     dockerImage: 'node:22-alpine',
-    // npm install first, then start the dev server.
-    // Handles both Vite (npm run dev) and Create React App (npm start).
-    // We check package.json scripts to pick the right command.
-    // CI=false stops CRA from treating warnings as errors.
-    runCommand: ['sh', '-c',
-      'npm install 2>&1 && ' +
-      '(node -e "const s=require(\'./package.json\').scripts||{}; process.exit(s.dev?0:1);" 2>/dev/null ' +
-      '&& npm run dev -- --host 0.0.0.0 --port 3000 2>&1 ' +
-      '|| CI=false npm start 2>&1)'
-    ],
+    // The actual command is chosen per project by projectDetector.ts
+    // (npm run dev for Vite, npm start for Create React App).
+    runCommand: ['npm', 'run', 'dev'],
     fileExtension: '.tsx',
     entryFile: 'src/main.tsx',
   },

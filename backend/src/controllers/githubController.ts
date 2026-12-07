@@ -16,7 +16,10 @@ export const githubController = {
       res.status(503).json({ success: false, error: 'GitHub OAuth not configured. Add GITHUB_CLIENT_ID to .env' });
       return;
     }
-    const url = githubService.getAuthorizationUrl(req.user!.id);
+    const url = githubService.getAuthorizationUrl(req.user!.id, {
+      returnTo: String(req.query.returnTo ?? ''),
+      switchAccount: req.query.switch === '1',
+    });
     res.redirect(url);
   },
 
@@ -28,13 +31,20 @@ export const githubController = {
   async callback(req: Request, res: Response): Promise<void> {
     const { code, state, error } = req.query as Record<string, string>;
 
+    // Send the user back to the page that started the connect (dashboard or settings).
+    let back = '/dashboard';
+    try {
+      const parsed = JSON.parse(Buffer.from(state ?? '', 'base64url').toString()) as { returnTo?: string };
+      if (parsed.returnTo === '/settings') back = '/settings';
+    } catch { /* bad state: handled below */ }
+
     if (error) {
-      res.redirect(`${config.frontendUrl}/dashboard?github_error=${encodeURIComponent(error)}`);
+      res.redirect(`${config.frontendUrl}${back}?github_error=${encodeURIComponent(error)}`);
       return;
     }
 
     if (!code || !state) {
-      res.redirect(`${config.frontendUrl}/dashboard?github_error=invalid_callback`);
+      res.redirect(`${config.frontendUrl}${back}?github_error=invalid_callback`);
       return;
     }
 
@@ -53,11 +63,10 @@ export const githubController = {
 
       logger.info('GitHub connected', { userId, login: githubUser.login });
 
-      // Redirect to dashboard with success indicator
-      res.redirect(`${config.frontendUrl}/dashboard?github_connected=1`);
+      res.redirect(`${config.frontendUrl}${back}?github_connected=1`);
     } catch (err) {
       logger.error('GitHub callback failed', { message: (err as Error).message });
-      res.redirect(`${config.frontendUrl}/dashboard?github_error=callback_failed`);
+      res.redirect(`${config.frontendUrl}${back}?github_error=callback_failed`);
     }
   },
 
@@ -103,7 +112,7 @@ export const githubController = {
     try {
       const projectId = req.params.id as string;
       const userId = req.user!.id;
-      const { message = 'Initial commit from CloudForge AI', repoName, isPrivate = false } = req.body as {
+      const { message = 'Initial commit from CloudOne AI', repoName, isPrivate = false } = req.body as {
         message?: string; repoName?: string; isPrivate?: boolean;
       };
 
@@ -125,11 +134,11 @@ export const githubController = {
         const repo = await githubService.createRepo(
           connection.accessToken,
           name,
-          project.description ?? `Created with CloudForge AI`,
+          project.description ?? `Created with CloudOne AI`,
           isPrivate
         );
         await githubService.linkRepo(projectId, repo.fullName, repo.defaultBranch);
-        linkedRepo = { githubRepo: repo.fullName, defaultBranch: repo.defaultBranch };
+        linkedRepo = { githubRepo: repo.fullName, defaultBranch: repo.defaultBranch, source: 'ide', framework: null, rootDirectory: '' };
         logger.info('Created GitHub repo', { projectId, repo: repo.fullName });
       }
 

@@ -1,4 +1,19 @@
+import { randomInt } from 'crypto';
 import { query, queryOne } from '../db/query';
+
+const SUFFIX_CHARS = 'abcdefghijklmnopqrstuvwxyz0123456789';
+
+/** "AWS-SOIT-CLUB-" → "aws-soit-club". Short enough to keep the full hostname under 64 chars. */
+function subdomainBase(name: string): string {
+  const base = name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 20).replace(/-+$/, '');
+  return base || 'app';
+}
+
+function randomSuffix(length = 6): string {
+  let s = '';
+  for (let i = 0; i < length; i++) s += SUFFIX_CHARS[randomInt(SUFFIX_CHARS.length)];
+  return s;
+}
 
 /**
  * Project repository — all database operations for the projects table.
@@ -52,7 +67,7 @@ export const projectRepository = {
   async findAllByUser(userId: string): Promise<Project[]> {
     const result = await query<ProjectRow>(
       `SELECT * FROM projects
-       WHERE user_id = $1 AND status != 'deleted'
+       WHERE user_id = $1 AND status NOT IN ('deleted', 'importing')
        ORDER BY updated_at DESC`,
       [userId]
     );
@@ -63,7 +78,7 @@ export const projectRepository = {
   async findByIdAndUser(id: string, userId: string): Promise<Project | null> {
     const row = await queryOne<ProjectRow>(
       `SELECT * FROM projects
-       WHERE id = $1 AND user_id = $2 AND status != 'deleted'`,
+       WHERE id = $1 AND user_id = $2 AND status NOT IN ('deleted', 'importing')`,
       [id, userId]
     );
     return row ? rowToProject(row) : null;
@@ -74,15 +89,55 @@ export const projectRepository = {
     name: string;
     description?: string;
     language: string;
+    /** 'importing' keeps the project hidden until setStatus(..., 'active'). */
+    status?: 'active' | 'importing';
   }): Promise<Project> {
     const row = await queryOne<ProjectRow>(
-      `INSERT INTO projects (user_id, name, description, language)
-       VALUES ($1, $2, $3, $4)
+      `INSERT INTO projects (user_id, name, description, language, status)
+       VALUES ($1, $2, $3, $4, $5)
        RETURNING *`,
-      [data.userId, data.name, data.description ?? null, data.language]
+      [data.userId, data.name, data.description ?? null, data.language, data.status ?? 'active']
     );
     if (!row) throw new Error('Failed to create project');
     return rowToProject(row);
+  },
+
+  async setStatus(id: string, userId: string, status: 'active' | 'deleted'): Promise<Project | null> {
+    const row = await queryOne<ProjectRow>(
+      `UPDATE projects SET status = $3, updated_at = NOW()
+       WHERE id = $1 AND user_id = $2
+       RETURNING *`,
+      [id, userId, status]
+    );
+    return row ? rowToProject(row) : null;
+  },
+
+  /**
+   * The project's shareable subdomain ("<name>-<6 random chars>"). Created on first
+   * call and stored, so every deploy and rollback keeps the same link.
+   */
+  async ensureSubdomain(id: string, name: string): Promise<string> {
+    const current = await queryOne<{ subdomain: string | null }>('SELECT subdomain FROM projects WHERE id = $1', [id]);
+    if (current?.subdomain) return current.subdomain;
+
+    const base = subdomainBase(name);
+    for (let attempt = 0; attempt < 5; attempt++) {
+      try {
+        const row = await queryOne<{ subdomain: string }>(
+          'UPDATE projects SET subdomain = $2 WHERE id = $1 AND subdomain IS NULL RETURNING subdomain',
+          [id, `${base}-${randomSuffix()}`]
+        );
+        if (row) return row.subdomain;
+        // Another deploy assigned one at the same moment: use it.
+        const again = await queryOne<{ subdomain: string | null }>('SELECT subdomain FROM projects WHERE id = $1', [id]);
+        if (again?.subdomain) return again.subdomain;
+        throw new Error('Project not found');
+      } catch (err) {
+        // 23505 = unique violation: the random name is taken, try another.
+        if ((err as { code?: string }).code !== '23505') throw err;
+      }
+    }
+    throw new Error('Could not allocate a subdomain for this project');
   },
 
   // Soft delete — never remove data permanently at this stage

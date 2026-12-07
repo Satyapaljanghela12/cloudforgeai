@@ -51,7 +51,7 @@ async function main(): Promise<void> {
   });
 
   httpServer.listen(config.port, () => {
-    logger.info('CloudForge AI backend started', {
+    logger.info('CloudOne AI backend started', {
       port: config.port,
       environment: config.nodeEnv,
     });

@@ -1,7 +1,7 @@
 import type { Request, Response, NextFunction } from 'express';
 import { vmRepository, testVMConnection } from '../deployment/sshService';
 import { deploymentRepository } from '../repositories/deploymentRepository';
-import { deployToVM, stopVMDeployment } from '../deployment/sshDeployService';
+import { deployToVM, stopVMDeployment, rollbackToDeployment, getRuntimeLogs } from '../deployment/sshDeployService';
 import { projectService } from '../services/projectService';
 import { ApiError } from '../utils/ApiError';
 
@@ -16,9 +16,16 @@ export const vmController = {
       const { host, port = 22, username = 'ubuntu', privateKey } = req.body as {
         host?: string; port?: number; username?: string; privateKey?: string;
       };
-      if (!host || !privateKey) throw ApiError.badRequest('host and privateKey are required');
+      if (!host) throw ApiError.badRequest('host is required');
+      // Updating host/port/username without pasting the key again keeps the saved key.
+      let key = privateKey?.trim();
+      if (!key) {
+        const existing = await vmRepository.get(req.user!.id);
+        if (!existing) throw ApiError.badRequest('privateKey is required');
+        key = existing.privateKey;
+      }
 
-      await vmRepository.save({ userId: req.user!.id, host, port, username, privateKey });
+      await vmRepository.save({ userId: req.user!.id, host, port, username, privateKey: key });
 
       // Test connection asynchronously — don't block the response
       testVMConnection(req.user!.id).catch(() => {});
@@ -71,6 +78,16 @@ export const vmController = {
 
       await projectService.getProject(projectId, userId);
 
+      // One deployment at a time per project. A stuck one (no update in 30 min) is
+      // marked failed so it can't block the project forever.
+      const active = await deploymentRepository.findActive(projectId);
+      if (active) {
+        if (Date.now() - new Date(active.updatedAt).getTime() < 30 * 60_000) {
+          throw ApiError.conflict(`Deployment v${active.version} is already in progress.`);
+        }
+        await deploymentRepository.update(active.id, { status: 'failed', error: 'Timed out (no progress for 30 minutes)' });
+      }
+
       // Verify VM is connected
       const vm = await vmRepository.getPublic(userId);
       if (!vm) throw ApiError.badRequest('Connect your AWS VM first in Settings → VM Connection.');
@@ -83,6 +100,44 @@ export const vmController = {
       deployToVM(deployment.id, projectId, userId).catch(() => {});
 
       res.status(202).json({ success: true, data: { deployment } });
+    } catch (err) { next(err); }
+  },
+
+  /**
+   * POST /api/deployments/:deploymentId/rollback
+   * Starts the chosen earlier deployment's image as a new production deployment.
+   */
+  async rollback(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const userId = req.user!.id;
+      const target = await deploymentRepository.findById(req.params.deploymentId as string);
+      if (!target || target.userId !== userId) throw ApiError.notFound('Deployment not found');
+      if (!target.containerId) throw ApiError.badRequest('This deployment never finished building, so there is nothing to roll back to.');
+
+      const running = await deploymentRepository.findRunning(target.projectId);
+      if (running?.id === target.id) throw ApiError.badRequest('This deployment is already in production.');
+      const active = await deploymentRepository.findActive(target.projectId);
+      if (active && Date.now() - new Date(active.updatedAt).getTime() < 30 * 60_000) {
+        throw ApiError.conflict(`Deployment v${active.version} is already in progress.`);
+      }
+
+      const version = await deploymentRepository.getNextVersion(target.projectId);
+      const deployment = await deploymentRepository.create({ projectId: target.projectId, userId, version });
+      rollbackToDeployment(deployment.id, target.id, target.projectId, userId).catch(() => {});
+      res.status(202).json({ success: true, data: { deployment } });
+    } catch (err) { next(err); }
+  },
+
+  /**
+   * GET /api/deployments/:deploymentId/runtime-logs?tail=300
+   * The app's own output from its running container.
+   */
+  async runtimeLogs(req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const tail = Number(req.query.tail ?? 300) || 300;
+      const result = await getRuntimeLogs(req.params.deploymentId as string, req.user!.id, tail)
+        .catch((e: Error) => { throw e.message === 'Deployment not found' ? ApiError.notFound(e.message) : e; });
+      res.json({ success: true, data: result });
     } catch (err) { next(err); }
   },
 

@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import { githubController } from '../controllers/githubController';
+import { importController } from '../controllers/importController';
 import { authenticate } from '../middleware/authenticate';
 
 /**
@@ -22,6 +23,12 @@ router.get('/connect', authenticate, githubController.connect);
 router.get('/callback', githubController.callback);
 router.get('/status', authenticate, githubController.status);
 router.delete('/disconnect', authenticate, githubController.disconnect);
+
+// Import a GitHub repo as a project (Vercel-style "Import Git Repository")
+router.get('/repos', authenticate, importController.listRepos);
+router.get('/repos/:owner/:repo/branches', authenticate, importController.listBranches);
+router.get('/repos/:owner/:repo/detect', authenticate, importController.detect);
+router.post('/import', authenticate, importController.importRepo);
 
 export default router;
 

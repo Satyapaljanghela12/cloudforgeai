@@ -37,19 +37,19 @@ const DEFAULT_FILES: Record<string, Array<{ path: string; content: string }>> = 
   javascript: [
     {
       path: 'index.js',
-      content: `// Welcome to CloudForge AI\nconsole.log('Hello, world!');\n`,
+      content: `// Welcome to CloudOne AI\nconsole.log('Hello, world!');\n`,
     },
   ],
   typescript: [
     {
       path: 'index.ts',
-      content: `// Welcome to CloudForge AI\nconst message: string = 'Hello, world!';\nconsole.log(message);\n`,
+      content: `// Welcome to CloudOne AI\nconst message: string = 'Hello, world!';\nconsole.log(message);\n`,
     },
   ],
   python: [
     {
       path: 'main.py',
-      content: `# Welcome to CloudForge AI\nprint('Hello, world!')\n`,
+      content: `# Welcome to CloudOne AI\nprint('Hello, world!')\n`,
     },
   ],
   html: [

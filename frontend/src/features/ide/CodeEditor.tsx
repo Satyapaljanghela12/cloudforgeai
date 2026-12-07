@@ -1,93 +1,116 @@
 import Editor from '@monaco-editor/react';
 import type { editor } from 'monaco-editor';
-import { useRef } from 'react';
+import { useEffect, useRef } from 'react';
 import { getMonacoLanguage } from '../../utils/language';
 import type { OpenTab } from './EditorTabs';
 
-interface Props {
-  activeTab: OpenTab | null;
-  onChange: (content: string) => void;
-  onSaveRef: React.MutableRefObject<() => void>;
+export interface Problem {
+  fileId: string;
+  path: string;
+  line: number;
+  column: number;
+  message: string;
+  severity: string;
+}
+export type Location = { fileId: string; line: number; column: number };
+type Monaco = typeof import('monaco-editor');
+function modelPath(tab: OpenTab) {
+  return 'file:///cloudforge/' + encodeURIComponent(tab.file.projectId) + '/' + tab.file.path.split('/').map(encodeURIComponent).join('/');
 }
 
-/**
- * CodeEditor — Monaco editor panel.
- *
- * Why @monaco-editor/react over raw monaco-editor?
- * The raw package requires manual Webpack/Vite worker config for full
- * language support. The React wrapper handles worker setup automatically
- * and provides a clean component API.
- *
- * Editor options are matched to VS Code dark theme defaults.
- *
- * Save shortcut:
- * We intercept Ctrl+S / Cmd+S inside the editor and call onSaveRef.current().
- * Using a ref instead of a callback prop means Monaco's keybinding never
- * captures a stale closure — it always calls the latest save function.
- *
- * Why not use Monaco's built-in save?
- * Monaco is just an editor component — it has no concept of "saving".
- * Our save function makes the API call to persist the content.
- */
-export default function CodeEditor({ activeTab, onChange, onSaveRef }: Props) {
+interface Props {
+  activeTab: OpenTab | null;
+  tabs: OpenTab[];
+  onChange: (content: string) => void;
+  onEditor: (ed: editor.IStandaloneCodeEditor | null) => void;
+  onProblems: (markers: Problem[]) => void;
+  location: Location | null;
+  wordWrap: boolean;
+  minimap: boolean;
+}
+
+export default function CodeEditor({ activeTab, tabs, onChange, onEditor, onProblems, location, wordWrap, minimap }: Props) {
   const editorRef = useRef<editor.IStandaloneCodeEditor | null>(null);
+  const monacoRef = useRef<Monaco | null>(null);
+  const tabsRef = useRef(tabs);
+  const revealRef = useRef(location);
+  const owned = useRef(new Set<string>());
 
-  function handleEditorMount(ed: editor.IStandaloneCodeEditor, monaco: typeof import('monaco-editor')) {
+  function refreshProblems(monaco: Monaco) {
+    const problems: Problem[] = [];
+    for (const tab of tabsRef.current) {
+      const resource = monaco.Uri.parse(modelPath(tab));
+      for (const m of monaco.editor.getModelMarkers({ resource })) {
+        if (m.severity === monaco.MarkerSeverity.Hint) continue;
+        problems.push({ fileId: tab.file.id, path: tab.file.path, line: m.startLineNumber, column: m.startColumn,
+          message: m.message, severity: m.severity === monaco.MarkerSeverity.Error ? 'Error' : m.severity === monaco.MarkerSeverity.Warning ? 'Warning' : 'Info' });
+      }
+    }
+    onProblems(problems);
+  }
+  function reveal() {
+    const ed = editorRef.current;
+    const point = revealRef.current;
+    const tab = tabsRef.current.find(t => t.file.id === point?.fileId);
+    if (!ed || !tab || !point || ed.getModel()?.uri.path !== monacoRef.current?.Uri.parse(modelPath(tab)).path) return;
+    const pos = { lineNumber: point.line, column: point.column };
+    ed.setPosition(pos);
+    ed.revealPositionInCenterIfOutsideViewport(pos);
+    ed.focus();
+    revealRef.current = null;
+  }
+  useEffect(() => {
+    tabsRef.current = tabs;
+    const monaco = monacoRef.current;
+    if (!monaco) return;
+    const paths = new Set(tabs.map(tab => monaco.Uri.parse(modelPath(tab)).toString()));
+    for (const path of owned.current) {
+      if (!paths.has(path)) {
+        monaco.editor.getModel(monaco.Uri.parse(path))?.dispose();
+        owned.current.delete(path);
+      }
+    }
+  }, [tabs]);
+
+  useEffect(() => {
+    revealRef.current = location;
+    reveal();
+    // Model changes also deliver a pending navigation in onMount.
+  }, [location]);
+
+  useEffect(() => {
+    const paths = owned.current;
+    return () => {
+      const monaco = monacoRef.current;
+      if (monaco) for (const path of paths) monaco.editor.getModel(monaco.Uri.parse(path))?.dispose();
+    };
+  }, []);
+
+  function mount(ed: editor.IStandaloneCodeEditor, monaco: Monaco) {
     editorRef.current = ed;
-
-    // Ctrl+S / Cmd+S → always calls the current save via ref
-    ed.addCommand(
-      monaco.KeyMod.CtrlCmd | monaco.KeyCode.KeyS,
-      () => { onSaveRef.current(); }
-    );
+    onEditor(ed);
+    monacoRef.current = monaco;
+    function modelChanged() {
+      const path = ed.getModel()?.uri.toString();
+      if (path) owned.current.add(path);
+      reveal();
+    }
+    modelChanged();
+    const change = ed.onDidChangeModel(modelChanged);
+    const markers = monaco.editor.onDidChangeMarkers(() => refreshProblems(monaco));
+    refreshProblems(monaco);
+    ed.onDidDispose(() => {
+      change.dispose();
+      markers.dispose();
+      if (editorRef.current === ed) { editorRef.current = null; onEditor(null); }
+    });
   }
 
-  if (!activeTab) {
-    return (
-      <div className="h-full w-full flex items-center justify-center bg-gray-950">
-        <div className="text-center space-y-2">
-          <p className="text-gray-600 text-sm">No file open</p>
-          <p className="text-gray-700 text-xs">
-            Select a file from the explorer or create a new one
-          </p>
-        </div>
-      </div>
-    );
-  }
-
-  const language = getMonacoLanguage(activeTab.file.name);
-
-  return (
-    <div className="h-full w-full overflow-hidden">
-      <Editor
-        key={activeTab.file.id} // Remount when switching files to avoid stale state
-        height="100%"
-        language={language}
-        value={activeTab.editedContent}
-        theme="vs-dark"
-        onChange={(value) => onChange(value ?? '')}
-        onMount={handleEditorMount}
-        options={{
-          fontSize: 14,
-          fontFamily: '"Cascadia Code", "Fira Code", "JetBrains Mono", Menlo, Monaco, Consolas, monospace',
-          fontLigatures: true,
-          lineNumbers: 'on',
-          minimap: { enabled: true, scale: 1 },
-          scrollBeyondLastLine: false,
-          wordWrap: 'off',
-          tabSize: 2,
-          insertSpaces: true,
-          automaticLayout: true, // Reflows when panel is resized
-          padding: { top: 8 },
-          smoothScrolling: true,
-          cursorBlinking: 'smooth',
-          cursorSmoothCaretAnimation: 'on',
-          renderLineHighlight: 'all',
-          bracketPairColorization: { enabled: true },
-          formatOnPaste: false,
-          formatOnType: false,
-        }}
-      />
-    </div>
-  );
+  if (!activeTab) return <div className="h-full grid place-items-center text-xs text-neutral-400">Open a project file to edit it.</div>;
+  return <Editor height="100%" path={modelPath(activeTab)} keepCurrentModel
+    language={getMonacoLanguage(activeTab.file.name)} value={activeTab.editedContent} theme="vs-dark"
+    onChange={value => onChange(value ?? '')} onMount={mount}
+    options={{ fontSize: 14, fontFamily: 'Consolas, monospace', fontLigatures: true, minimap: { enabled: minimap, scale: 1 },
+      scrollBeyondLastLine: false, wordWrap: wordWrap ? 'on' : 'off', tabSize: 2, insertSpaces: true, automaticLayout: true,
+      padding: { top: 8 }, smoothScrolling: true, bracketPairColorization: { enabled: true } }} />;
 }

@@ -84,6 +84,9 @@ export const config = {
   // Dev: localhost → URLs are http://localhost:4001
   // Prod: cloudforge.app → URLs are https://project-abc.cloudforge.app
   deployHost: optionalEnv('DEPLOY_HOST', 'localhost'),
+  // Optional wildcard DNS suffix for generated HTTPS links. With no configured
+  // suffix, sslip.io resolves the compact hexadecimal IPv4 label to the VM.
+  deployDomain: optionalEnv('DEPLOY_DOMAIN', '').trim().toLowerCase(),
   // Port range for deployed containers (4000–4999)
   deployPortMin: parseInt(optionalEnv('DEPLOY_PORT_MIN', '4000'), 10),
   deployPortMax: parseInt(optionalEnv('DEPLOY_PORT_MAX', '4999'), 10),

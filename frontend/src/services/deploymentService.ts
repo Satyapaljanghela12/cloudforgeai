@@ -10,7 +10,26 @@ export interface Deployment {
   url: string | null;
   port: number | null;
   error: string | null;
+  branch: string | null;
+  commitSha: string | null;
+  commitMessage: string | null;
   createdAt: string;
+  updatedAt: string;
+}
+
+/** Where a project came from, plus its production and latest deployment. */
+export interface ProjectSource {
+  source: 'ide' | 'github';
+  repo: string | null;
+  branch: string | null;
+  rootDirectory: string;
+  framework: string | null;
+  production: Deployment | null;
+  latest: Deployment | null;
+}
+
+export interface EnvVarSummary {
+  key: string;
   updatedAt: string;
 }
 
@@ -52,6 +71,40 @@ export const deploymentService = {
     await api.post(`/deployments/${deploymentId}/stop`, {});
   },
 
+  /** Promote an earlier deployment's image back to production (no rebuild). Returns the new deployment. */
+  async rollback(deploymentId: string): Promise<Deployment> {
+    const res = await api.post<{ success: boolean; data: { deployment: Deployment } }>(
+      `/deployments/${deploymentId}/rollback`, {}
+    );
+    return res.data.data.deployment;
+  },
+
+  /** The running app's own output (stdout/stderr). */
+  async getRuntimeLogs(deploymentId: string, tail = 300): Promise<{ running: boolean; logs: string }> {
+    const res = await api.get<{ success: boolean; data: { running: boolean; logs: string } }>(
+      `/deployments/${deploymentId}/runtime-logs`, { params: { tail } }
+    );
+    return res.data.data;
+  },
+
+  async getSource(projectId: string): Promise<ProjectSource> {
+    const res = await api.get<{ success: boolean; data: ProjectSource }>(`/projects/${projectId}/source`);
+    return res.data.data;
+  },
+
+  async listEnv(projectId: string): Promise<EnvVarSummary[]> {
+    const res = await api.get<{ success: boolean; data: { envVars: EnvVarSummary[] } }>(`/projects/${projectId}/env`);
+    return res.data.data.envVars;
+  },
+
+  async setEnv(projectId: string, key: string, value: string): Promise<void> {
+    await api.put(`/projects/${projectId}/env`, { key, value });
+  },
+
+  async deleteEnv(projectId: string, key: string): Promise<void> {
+    await api.delete(`/projects/${projectId}/env/${encodeURIComponent(key)}`);
+  },
+
   /**
    * Stream deployment logs via SSE while building.
    * Calls onLog for each log line, calls onDone when complete.
@@ -79,10 +132,8 @@ export const deploymentService = {
       } catch { /* ignore */ }
     };
 
-    es.onerror = () => {
-      onDone('failed', null);
-      es.close();
-    };
+    // EventSource reconnects with Last-Event-ID. Only a server terminal event
+    // determines the deployment outcome.
 
     return () => es.close();
   },

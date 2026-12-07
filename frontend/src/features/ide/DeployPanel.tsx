@@ -1,4 +1,5 @@
 import { useState, useEffect, useRef } from 'react';
+import { Link } from 'react-router-dom';
 import { deploymentService } from '../../services/deploymentService';
 import type { Deployment, DeploymentStatus } from '../../services/deploymentService';
 
@@ -50,7 +51,7 @@ export default function DeployPanel({ projectId }: Props) {
   async function handleDeploy() {
     setDeploying(true);
     setError('');
-    setLogs([]);
+    setLogs(['🚀 Starting deployment...']);
 
     try {
       const deployment = await deploymentService.deploy(projectId);
@@ -144,11 +145,17 @@ export default function DeployPanel({ projectId }: Props) {
               style={{ background: '#1e1e1e', padding: '8px', fontFamily: 'monospace' }}>
               {logs.map((log, i) => (
                 <div key={i} style={{
-                  color: log.startsWith('✓') ? '#89d185' :
+                  color: log.startsWith('✓') || log.startsWith('🎉') ? '#89d185' :
                          log.startsWith('✗') ? '#f48771' :
+                         log.startsWith('🤖') || log.startsWith('  🤖') ? '#c586c0' :
+                         log.startsWith('  ↳') ? '#9cdcfe' :
+                         log.startsWith('✅') ? '#89d185' :
+                         log.startsWith('⚠️') ? '#e2c08d' :
                          log.includes('error') || log.includes('Error') ? '#f48771' :
+                         log.startsWith('🔄') ? '#75beff' :
                          '#cccccc',
                   lineHeight: 1.5,
+                  fontWeight: log.startsWith('🤖') || log.startsWith('🎉') ? 600 : 400,
                 }}>
                   {log}
                 </div>
@@ -175,6 +182,7 @@ export default function DeployPanel({ projectId }: Props) {
               onMouseLeave={e => (e.currentTarget as HTMLElement).style.borderColor = '#30363d'}>
               {activeDeployment.url} ↗
             </a>
+            <Link className="block py-2 text-center underline" to={`/deployments/${projectId}`}>Manage custom domains</Link>
             <button
               onClick={() => handleStop(activeDeployment.id)}
               className="mt-2 w-full py-1 rounded text-center"

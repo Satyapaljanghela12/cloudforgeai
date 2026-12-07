@@ -138,6 +138,30 @@ export const fileRepository = {
     return result.rowCount ?? 0;
   },
 
+  /**
+   * Insert many files in a few round trips (used by GitHub import).
+   * One INSERT per batch instead of one per file: a 100-file repo goes from
+   * minutes to seconds against a remote database.
+   */
+  async createMany(projectId: string, rows: Array<{ path: string; name: string; content: string; isDirectory: boolean }>): Promise<void> {
+    const BATCH = 200;
+    for (let i = 0; i < rows.length; i += BATCH) {
+      const batch = rows.slice(i, i + BATCH);
+      const params: unknown[] = [];
+      const values = batch.map((r, j) => {
+        params.push(projectId, r.path, r.name, r.content, r.isDirectory);
+        const b = j * 5;
+        return `($${b + 1}, $${b + 2}, $${b + 3}, $${b + 4}, $${b + 5})`;
+      });
+      await query(
+        `INSERT INTO project_files (project_id, path, name, content, is_directory)
+         VALUES ${values.join(', ')}
+         ON CONFLICT (project_id, path) DO NOTHING`,
+        params
+      );
+    }
+  },
+
   async countByProject(projectId: string): Promise<number> {
     const row = await queryOne<{ count: string }>(
       'SELECT COUNT(*) as count FROM project_files WHERE project_id = $1',

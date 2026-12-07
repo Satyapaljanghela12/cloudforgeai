@@ -6,10 +6,10 @@ import { logger } from '../utils/logger';
  * SSH service — manages SSH connections to user-provided AWS VMs.
  *
  * Why SSH instead of running containers locally?
- * The user owns the VM (AWS EC2). CloudForge connects to it via SSH
+ * The user owns the VM (AWS EC2). CloudOne connects to it via SSH
  * and runs commands on it. This means:
  * - User pays their own AWS bill (free tier = $0)
- * - CloudForge never touches user's production environment directly
+ * - CloudOne never touches user's production environment directly
  * - User can inspect, debug, or manage their VM independently
  * - Full isolation — each user's projects run on their own VM
  *
@@ -20,8 +20,8 @@ import { logger } from '../utils/logger';
  *
  * SSH connection flow:
  * 1. User creates EC2 instance → downloads .pem file
- * 2. User pastes .pem content into CloudForge settings
- * 3. CloudForge stores it, tests connection, marks status = 'connected'
+ * 2. User pastes .pem content into CloudOne settings
+ * 3. CloudOne stores it, tests connection, marks status = 'connected'
  * 4. On deploy: SSH → run setup commands → start container → return URL
  */
 
@@ -48,73 +48,134 @@ interface VMRow {
   created_at: Date;
 }
 
-/**
- * Run a command on a remote VM via SSH.
- * Returns stdout as a string. Throws on non-zero exit.
- */
-export async function runSSH(
-  host: string,
-  port: number,
-  username: string,
-  privateKey: string,
-  command: string,
-  onOutput?: (line: string) => void
-): Promise<string> {
+const CONNECTION_ATTEMPTS = 3;
+const HANDSHAKE_TIMEOUT_MS = 30_000;
+
+class TransientHandshakeError extends Error {}
+
+interface SSHOperation {
+  command: string;
+  timeoutMs: number;
+  input?: Buffer;
+  onOutput?: (line: string) => void;
+}
+
+function executeOnce(vm: Pick<VMConnection, 'host' | 'port' | 'username'> & { privateKey: string }, op: SSHOperation): Promise<string> {
   return new Promise((resolve, reject) => {
     const conn = new Client();
+    let ready = false;
+    let settled = false;
     let output = '';
     let errorOutput = '';
+    let exitCode: number | undefined;
+    let commandTimer: NodeJS.Timeout | undefined;
+    let drainTimer: NodeJS.Timeout | undefined;
 
-    const timeout = setTimeout(() => {
-      conn.destroy();
-      reject(new Error('SSH connection timed out'));
-    }, 30_000);
+    function finish(error?: Error) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(commandTimer);
+      clearTimeout(drainTimer);
+      if (error) {
+        conn.destroy();
+        reject(error);
+      } else {
+        conn.end();
+        resolve(output);
+      }
+    }
 
-    conn
-      .on('ready', () => {
-        conn.exec(command, (err, stream) => {
-          if (err) {
-            clearTimeout(timeout);
-            conn.end();
-            return reject(err);
-          }
+    function finishCommand() {
+      if (exitCode === 0) finish();
+      else if (exitCode === undefined) finish(new Error('SSH connection closed before the VM confirmed the command result.'));
+      else finish(new Error(`Command failed (exit ${exitCode}): ${errorOutput.trim()}`));
+    }
 
-          stream
-            .on('close', (code: number) => {
-              clearTimeout(timeout);
-              conn.end();
-              if (code !== 0) {
-                reject(new Error(`Command failed (exit ${code}): ${errorOutput.trim() || command}`));
-              } else {
-                resolve(output);
-              }
-            })
-            .on('data', (data: Buffer) => {
-              const text = data.toString();
-              output += text;
-              text.split('\n').filter(Boolean).forEach(line => onOutput?.(line));
-            })
-            .stderr.on('data', (data: Buffer) => {
-              const text = data.toString();
-              errorOutput += text;
-              text.split('\n').filter(Boolean).forEach(line => onOutput?.(line));
-            });
+    conn.once('ready', () => {
+      if (settled) return;
+      ready = true;
+      commandTimer = setTimeout(() => finish(new Error(`SSH command timed out after ${op.timeoutMs / 1000}s`)), op.timeoutMs);
+      conn.exec(op.command, (err, stream) => {
+        if (settled) return;
+        if (err) return finish(err);
+        stream.on('error', finish);
+        stream.on('data', (data: Buffer) => {
+          const text = data.toString();
+          output += text;
+          text.split('\n').filter(Boolean).forEach(line => op.onOutput?.(line));
         });
-      })
-      .on('error', (err) => {
-        clearTimeout(timeout);
-        reject(new Error(`SSH connection failed: ${err.message}`));
-      })
-      .connect({
-        host,
-        port,
-        username,
-        privateKey: privateKey.trim(),
-        readyTimeout: 20_000,
-        // Accept any host key (for dev; in prod use known_hosts)
-        hostVerifier: () => true,
+        stream.stderr.on('data', (data: Buffer) => {
+          const text = data.toString();
+          errorOutput += text;
+          text.split('\n').filter(Boolean).forEach(line => op.onOutput?.(line));
+        });
+        stream.on('exit', (code: number | null) => {
+          if (typeof code === 'number') exitCode = code;
+          // Detached processes may keep the channel open after a confirmed exit.
+          drainTimer = setTimeout(finishCommand, 300);
+        });
+        stream.on('close', (code?: number) => {
+          if (typeof code === 'number') exitCode = code;
+          finishCommand();
+        });
+        if (op.input !== undefined) stream.end(op.input);
       });
+    });
+    conn.on('error', err => {
+      const code = (err as NodeJS.ErrnoException).code ?? '';
+      const transient = err.level === 'client-timeout' || err.message === 'Connection lost before handshake' ||
+        ['ECONNRESET', 'ETIMEDOUT', 'ECONNREFUSED', 'EPIPE', 'EAI_AGAIN'].includes(code);
+      if (!ready && transient) finish(new TransientHandshakeError(err.message));
+      else finish(new Error(`SSH connection failed: ${err.message}`));
+    });
+    conn.once('close', () => {
+      if (ready) finishCommand();
+      else finish(new TransientHandshakeError('Connection closed during SSH handshake'));
+    });
+    conn.connect({ ...vm, privateKey: vm.privateKey.trim(), readyTimeout: HANDSHAKE_TIMEOUT_MS,
+      keepaliveInterval: 10_000, keepaliveCountMax: 30, hostVerifier: () => true });
   });
+}
+
+async function executeSSH(host: string, port: number, username: string, privateKey: string, op: SSHOperation, onRetry?: (message: string) => void) {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await executeOnce({ host, port, username, privateKey }, op);
+    } catch (err) {
+      if (!(err instanceof TransientHandshakeError)) throw err;
+      if (attempt >= CONNECTION_ATTEMPTS) {
+        throw new Error(`SSH handshake to ${host}:${port} failed after ${attempt} attempts (${err.message}). Check VM health and SSH reachability from the CloudOne backend.`);
+      }
+      const delay = attempt * 2000;
+      const message = `SSH handshake interrupted (${err.message}). Reconnecting in ${delay / 1000}s, attempt ${attempt + 1}/${CONNECTION_ATTEMPTS}.`;
+      logger.warn(message, { host, port });
+      onRetry?.(message);
+      await new Promise(resolve => setTimeout(resolve, delay));
+    }
+  }
+}
+
+export function runSSH(
+  host: string, port: number, username: string, privateKey: string, command: string,
+  onOutput?: (line: string) => void, timeoutMs = 30_000, onRetry?: (message: string) => void
+): Promise<string> {
+  return executeSSH(host, port, username, privateKey, { command, timeoutMs, onOutput }, onRetry);
+}
+
+/** Upload a repo archive to a CloudOne-generated path and verify its byte count. */
+export async function uploadBuffer(
+  host: string, port: number, username: string, privateKey: string,
+  remotePath: string, data: Buffer,
+  timeoutMs = 2 * 60_000 + Math.ceil(data.length / (25 * 1024 * 1024)) * 60_000,
+  onRetry?: (message: string) => void
+): Promise<void> {
+  const output = await executeSSH(host, port, username, privateKey, {
+    command: `cat > '${remotePath}' && wc -c < '${remotePath}'`, input: data, timeoutMs,
+  }, onRetry);
+  const count = output.trim();
+  if (!/^\d+$/.test(count) || Number(count) !== data.length) {
+    throw new Error(`Upload incomplete: VM reported ${count || 'no byte count'} for ${data.length} bytes`);
+  }
 }
 
 export const vmRepository = {
@@ -198,26 +259,54 @@ export async function bootstrapVM(
   const vm = await vmRepository.get(userId);
   if (!vm) throw new Error('No VM connected');
 
-  const ssh = (cmd: string) => runSSH(vm.host, vm.port, vm.username, vm.privateKey, cmd, onLog);
+  const ssh = (cmd: string, to = 60_000) => runSSH(vm.host, vm.port, vm.username, vm.privateKey, cmd, onLog, to, onLog);
 
   onLog('Checking Docker installation...');
-  const dockerCheck = await ssh('docker --version 2>/dev/null || echo "not_installed"');
+  const dockerCheck = await ssh('which docker 2>/dev/null || echo "not_installed"');
 
   if (dockerCheck.includes('not_installed')) {
     onLog('Installing Docker...');
-    await ssh('curl -fsSL https://get.docker.com | sudo sh');
+    await ssh('curl -fsSL https://get.docker.com | sudo sh', 5 * 60_000);
     await ssh(`sudo usermod -aG docker ${vm.username}`);
     onLog('Docker installed.');
   } else {
-    onLog('Docker already installed.');
+    const ver = await ssh('docker --version 2>/dev/null || echo "unknown"');
+    onLog(`Docker already installed. ${ver.trim()}`);
+  }
+
+  // Allow sudo docker without password prompt in non-interactive SSH sessions
+  await ssh(`echo "${vm.username} ALL=(ALL) NOPASSWD: /usr/bin/docker" | sudo tee /etc/sudoers.d/cloudforge-docker > /dev/null && sudo chmod 440 /etc/sudoers.d/cloudforge-docker`).catch(() => {});
+
+  // Small VMs (t2/t3.micro: 1 GB RAM) run out of memory during npm install and
+  // framework builds, and the kernel kills the build. A 2 GB swap file prevents that.
+  // Idempotent: only created when the VM has no swap and enough free disk.
+  // Old build cache and dangling images pile up with every deploy; clear them so the
+  // disk doesn't fill. Tagged images (used by Instant Rollback) are kept.
+  await ssh('sudo docker builder prune -f > /dev/null 2>&1; sudo docker image prune -f > /dev/null 2>&1; true', 2 * 60_000).catch(() => '');
+
+  const swapState = await ssh(
+    `if [ "$(swapon --show --noheadings | wc -l)" -gt 0 ]; then echo has-swap; ` +
+    `elif [ "$(df --output=avail -m / | tail -1)" -lt 3500 ]; then echo low-disk; else echo none; fi`
+  );
+  if (swapState.includes('none')) {
+    onLog('Adding 2 GB swap so builds have enough memory...');
+    await ssh(
+      'sudo fallocate -l 2G /swapfile || sudo dd if=/dev/zero of=/swapfile bs=1M count=2048; ' +
+      'sudo chmod 600 /swapfile && sudo mkswap /swapfile && sudo swapon /swapfile && ' +
+      "(grep -q '^/swapfile ' /etc/fstab || echo '/swapfile none swap sw 0 0' | sudo tee -a /etc/fstab > /dev/null)",
+      2 * 60_000
+    );
+    onLog('Swap enabled.');
+  } else if (swapState.includes('low-disk')) {
+    onLog('Note: less than 3.5 GB free disk, so no swap was added. Large builds may run out of memory.');
   }
 
   onLog('Checking Nginx installation...');
-  const nginxCheck = await ssh('nginx -v 2>/dev/null || echo "not_installed"');
+  const nginxCheck = await ssh('which nginx 2>/dev/null || echo "not_installed"');
   if (nginxCheck.includes('not_installed')) {
     onLog('Installing Nginx...');
-    await ssh('sudo apt-get update -qq && sudo apt-get install -y -qq nginx');
-    await ssh('sudo systemctl enable nginx && sudo systemctl start nginx');
+    await ssh('sudo DEBIAN_FRONTEND=noninteractive apt-get update -qq && sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq nginx', 5 * 60_000);
+    await ssh('sudo systemctl enable nginx && sudo systemctl start nginx 2>/dev/null || true');
     onLog('Nginx installed.');
   } else {
     onLog('Nginx already installed.');

@@ -164,7 +164,7 @@ export function startShell(
 
     } catch (err) {
       logger.error('Shell error', { message: (err as Error).message });
-      onOutput(`\r\n\x1b[31m[CloudForge] Shell error: ${(err as Error).message}\x1b[0m\r\n`);
+      onOutput(`\r\n\x1b[31m[CloudOne] Shell error: ${(err as Error).message}\x1b[0m\r\n`);
       onExit();
     } finally {
       stdinStream = null;

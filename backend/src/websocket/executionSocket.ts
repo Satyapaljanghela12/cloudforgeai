@@ -34,6 +34,7 @@ import { logger } from '../utils/logger';
  */
 
 interface RunMessage {
+  debugFile?: string;
   type: 'run';
   projectId: string;
   token: string;
@@ -73,7 +74,6 @@ export function createExecutionWebSocketServer(httpServer: Server): WebSocketSer
 
     let abortController: AbortController | null = null;
     let execHandles: ExecutionHandles | null = null;
-    let authenticated = false;
 
     ws.on('message', async (raw) => {
       let msg: ClientMessage;
@@ -99,7 +99,6 @@ export function createExecutionWebSocketServer(httpServer: Server): WebSocketSer
       // ── stop ─────────────────────────────────────────────────────────────
       if (msg.type === 'stop') {
         abortController?.abort();
-        abortController = null;
         return;
       }
 
@@ -116,64 +115,38 @@ export function createExecutionWebSocketServer(httpServer: Server): WebSocketSer
         try {
           const payload = authService.verifyToken(msg.token);
           userId = payload.userId;
-          authenticated = true;
         } catch {
           send(ws, { type: 'error', message: 'Unauthorized' });
           ws.close();
           return;
         }
 
-        // 2. Verify project ownership
-        let project;
+        // Reserve this run before async project loading so Stop and disconnect
+        // also cancel a session that has not reached Docker yet.
+        const controller = new AbortController();
+        abortController = controller;
         try {
-          project = await projectService.getProject(msg.projectId, userId);
-        } catch {
-          send(ws, { type: 'error', message: 'Project not found' });
-          return;
-        }
-
-        // 3. Get runtime
-        const runtime = getRuntime(project.language);
-        if (!runtime) {
-          send(ws, { type: 'error', message: `No runtime for language: ${project.language}` });
-          return;
-        }
-
-        // 4. Load files
-        let files;
-        try {
-          files = await fileService.getFiles(msg.projectId, userId);
-        } catch {
-          send(ws, { type: 'error', message: 'Failed to load project files' });
-          return;
-        }
-
-        logger.info('Starting execution', {
-          projectId: msg.projectId,
-          language: project.language,
-          runtime: runtime.dockerImage,
-        });
-
-        abortController = new AbortController();
-
-        // 5. Start container — returns handles immediately (before container is up)
-        const { promise, handles } = executeInDocker(
-          files,
-          runtime,
-          (data) => send(ws, { type: 'output', data }),
-          abortController.signal
-        );
-
-        execHandles = handles;
-
-        // Apply initial terminal size if provided
-        if (msg.cols && msg.rows) {
-          // Slight delay — container needs to be started before resize works
-          setTimeout(() => handles.resize(msg.cols!, msg.rows!), 500);
-        }
-
-        // 6. Await completion
-        try {
+          const project = await projectService.getProject(msg.projectId, userId);
+          const runtime = getRuntime(project.language);
+          if (!runtime) {
+            send(ws, { type: 'error', message: `No runtime for language: ${project.language}` });
+            return;
+          }
+          const files = await fileService.getFiles(msg.projectId, userId);
+          if (controller.signal.aborted) {
+            send(ws, { type: 'exit', code: 130 });
+            return;
+          }
+          const { promise, handles } = executeInDocker(
+            files, runtime, data => send(ws, { type: 'output', data }), controller.signal,
+            {
+              cacheKey: msg.projectId,
+              debugFile: typeof msg.debugFile === 'string' ? msg.debugFile : undefined,
+              onPreview: url => send(ws, { type: 'preview', url }),
+            }
+          );
+          execHandles = handles;
+          if (msg.cols && msg.rows) setTimeout(() => handles.resize(msg.cols!, msg.rows!), 500);
           const result = await promise;
           send(ws, { type: 'exit', code: result.exitCode });
         } catch (err) {
@@ -189,17 +162,12 @@ export function createExecutionWebSocketServer(httpServer: Server): WebSocketSer
 
     ws.on('close', () => {
       logger.info('WebSocket client disconnected');
-      if (abortController) {
-        abortController.abort();
-        abortController = null;
-      }
+      abortController?.abort();
     });
 
     ws.on('error', (err) => {
       logger.error('WebSocket error', { message: err.message });
-      if (authenticated && abortController) {
-        abortController.abort();
-      }
+      abortController?.abort();
     });
   });
 

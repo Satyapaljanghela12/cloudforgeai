@@ -71,30 +71,32 @@ export default function Terminal({ onReady, onData, onResize }: Props) {
 
     const term = new XTerm({
       theme: {
-        background: '#0a0a0f',
-        foreground: '#e5e7eb',
-        cursor: '#818cf8',
-        selectionBackground: '#3730a3',
-        black: '#1f2937',
-        brightBlack: '#374151',
-        red: '#f87171',
-        brightRed: '#fca5a5',
-        green: '#4ade80',
-        brightGreen: '#86efac',
-        yellow: '#facc15',
-        brightYellow: '#fde047',
-        blue: '#60a5fa',
-        brightBlue: '#93c5fd',
-        magenta: '#c084fc',
-        brightMagenta: '#d8b4fe',
-        cyan: '#22d3ee',
-        brightCyan: '#67e8f9',
-        white: '#e5e7eb',
-        brightWhite: '#f9fafb',
+        // VS Code Dark+ integrated terminal palette
+        background: '#1e1e1e',
+        foreground: '#cccccc',
+        cursor: '#aeafad',
+        cursorAccent: '#1e1e1e',
+        selectionBackground: '#264f78',
+        black: '#000000',
+        brightBlack: '#666666',
+        red: '#cd3131',
+        brightRed: '#f14c4c',
+        green: '#0dbc79',
+        brightGreen: '#23d18b',
+        yellow: '#e5e510',
+        brightYellow: '#f5f543',
+        blue: '#2472c8',
+        brightBlue: '#3b8eea',
+        magenta: '#bc3fbc',
+        brightMagenta: '#d670d6',
+        cyan: '#11a8cd',
+        brightCyan: '#29b8db',
+        white: '#e5e5e5',
+        brightWhite: '#e5e5e5',
       },
-      fontFamily: '"Cascadia Code", "Fira Code", "JetBrains Mono", Menlo, Monaco, Consolas, monospace',
-      fontSize: 13,
-      lineHeight: 1.5,
+      fontFamily: 'Consolas, "Cascadia Code", "Courier New", monospace',
+      fontSize: 14,
+      lineHeight: 1.2,
       cursorBlink: true,
       cursorStyle: 'bar',
       scrollback: 5000,
@@ -128,11 +130,7 @@ export default function Terminal({ onReady, onData, onResize }: Props) {
     });
 
     // Welcome message — only shown before shell connects
-    term.writeln('\x1b[90m╔═══════════════════════════════════╗\x1b[0m');
-    term.writeln('\x1b[90m║  CloudForge AI — Terminal         ║\x1b[0m');
-    term.writeln('\x1b[90m║  Connecting to shell...           ║\x1b[0m');
-    term.writeln('\x1b[90m╚═══════════════════════════════════╝\x1b[0m');
-    term.writeln('');
+    term.writeln('\x1b[90mConnecting to shell…\x1b[0m');
 
     // Expose API to parent — called exactly once on mount
     onReadyRef.current({
@@ -173,7 +171,7 @@ export default function Terminal({ onReady, onData, onResize }: Props) {
     <div
       ref={containerRef}
       className="h-full w-full"
-      style={{ backgroundColor: '#0a0a0f' }}
+      style={{ backgroundColor: '#1e1e1e' }}
     />
   );
 }

@@ -169,7 +169,7 @@ const migrations: Migration[] = [
         updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
 
-      -- Links a CloudForge project to a GitHub repository.
+      -- Links a CloudOne project to a GitHub repository.
       -- Stores the repo URL and default branch for push/pull.
       CREATE TABLE IF NOT EXISTS git_repositories (
         id             UUID PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -233,6 +233,94 @@ const migrations: Migration[] = [
         updated_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
       );
     `,
+  },
+  {
+    id: '009_github_import_and_env_vars',
+    sql: `
+      -- Where a project came from. 'ide' = created in CloudOne, 'github' = imported repo.
+      -- Imported projects deploy straight from GitHub (a fresh archive of the branch).
+      ALTER TABLE git_repositories
+        ADD COLUMN IF NOT EXISTS source           TEXT NOT NULL DEFAULT 'ide',
+        ADD COLUMN IF NOT EXISTS framework        TEXT,
+        ADD COLUMN IF NOT EXISTS root_directory   TEXT NOT NULL DEFAULT '';
+
+      -- Which commit each deployment was built from (shown like Vercel's "Source").
+      ALTER TABLE deployments
+        ADD COLUMN IF NOT EXISTS branch          TEXT,
+        ADD COLUMN IF NOT EXISTS commit_sha      TEXT,
+        ADD COLUMN IF NOT EXISTS commit_message  TEXT;
+
+      -- Per-project environment variables. value is AES-256-GCM encrypted.
+      CREATE TABLE IF NOT EXISTS project_env_vars (
+        id          UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        project_id  UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        key         TEXT NOT NULL,
+        value       TEXT NOT NULL,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        updated_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        UNIQUE (project_id, key)
+      );
+      CREATE INDEX IF NOT EXISTS project_env_vars_project_id_idx ON project_env_vars (project_id);
+    `,
+  },
+  {
+    id: '010_project_importing_status',
+    sql: `
+      -- 'importing' = GitHub import in progress. Hidden from the dashboard and API
+      -- until the import finishes and the status flips to 'active'.
+      ALTER TABLE projects DROP CONSTRAINT IF EXISTS projects_status_check;
+      ALTER TABLE projects ADD CONSTRAINT projects_status_check
+        CHECK (status IN ('active', 'archived', 'deleted', 'importing'));
+    `,
+  },
+  {
+    // Held only while an import is creating its project, so two concurrent imports
+    // of the same repo can't both create one. Released when the import ends.
+    id: '011_import_locks',
+    sql: `
+      CREATE TABLE IF NOT EXISTS import_locks (
+        user_id     UUID NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        repo_key    TEXT NOT NULL,
+        created_at  TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+        PRIMARY KEY (user_id, repo_key)
+      );
+    `,
+  },
+  {
+    // Shareable hostname per project, e.g. "aws-soit-club-x7k2p9". Assigned on the
+    // first deploy and kept for every later deploy and rollback, so the link never changes.
+    id: '012_project_subdomain',
+    sql: `
+      ALTER TABLE projects ADD COLUMN IF NOT EXISTS subdomain TEXT;
+      CREATE UNIQUE INDEX IF NOT EXISTS projects_subdomain_idx ON projects (subdomain);
+    `,
+  },
+  {
+    id: '013_project_domains',
+    sql: `
+      CREATE TABLE project_domains (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        project_id UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        hostname TEXT NOT NULL,
+        token TEXT NOT NULL,
+        vm_host TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','provisioning','active')),
+        UNIQUE(project_id, hostname)
+      );
+      CREATE UNIQUE INDEX project_domains_verified_host ON project_domains(hostname)
+        WHERE status <> 'pending';
+    `,
+  },
+  {
+    id: '014_deployment_repair_attempts',
+    sql: 'ALTER TABLE deployments ADD COLUMN IF NOT EXISTS repair_attempts smallint NOT NULL DEFAULT 0 CHECK (repair_attempts BETWEEN 0 AND 5)',
+  },
+  {
+    id: '015_deployment_lease',
+    sql: `CREATE TABLE deployment_leases (
+      project_id uuid PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+      deployment_id uuid NOT NULL REFERENCES deployments(id) ON DELETE CASCADE,
+      expires_at timestamptz NOT NULL)`,
   },
 ];
 

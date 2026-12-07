@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>CloudOne AI: System Overview</title>
+<style>
+  @page { size: A4; margin: 18mm 16mm; }
+  * { box-sizing: border-box; }
+  body { font-family: "Segoe UI", Arial, sans-serif; color: #1a1a1a; font-size: 10.5pt; line-height: 1.5; margin: 0; }
+  h1 { font-size: 26pt; margin: 0 0 4px; letter-spacing: -0.5px; }
+  h2 { font-size: 15pt; margin: 26px 0 8px; padding-bottom: 4px; border-bottom: 2px solid #111; page-break-after: avoid; }
+  h3 { font-size: 11.5pt; margin: 16px 0 6px; page-break-after: avoid; }
+  p { margin: 6px 0; }
+  ul, ol { margin: 6px 0; padding-left: 20px; }
+  li { margin: 2px 0; }
+  code { font-family: Consolas, monospace; font-size: 9pt; background: #f1f1ee; padding: 1px 4px; border-radius: 3px; }
+  pre { font-family: Consolas, monospace; font-size: 8.6pt; background: #f6f6f3; border: 1px solid #ddd; padding: 10px 12px; border-radius: 4px; white-space: pre; line-height: 1.4; page-break-inside: avoid; overflow: hidden; }
+  table { width: 100%; border-collapse: collapse; margin: 8px 0; font-size: 9.5pt; page-break-inside: avoid; }
+  th, td { border: 1px solid #d4d4d4; padding: 5px 7px; text-align: left; vertical-align: top; }
+  th { background: #f1f1ee; font-weight: 600; }
+  .cover { page-break-after: always; padding-top: 60px; }
+  .tag { font-family: Consolas, monospace; font-size: 9pt; text-transform: uppercase; letter-spacing: 2px; color: #666; }
+  .lead { font-size: 13pt; color: #333; max-width: 620px; margin-top: 14px; }
+  .box { border: 1px solid #ccc; background: #fafaf8; padding: 10px 14px; border-radius: 4px; margin: 10px 0; page-break-inside: avoid; }
+  .box.say { border-left: 4px solid #111; }
+  .toc li { margin: 3px 0; }
+  .page { page-break-before: always; }
+  .qa dt { font-weight: 600; margin-top: 10px; }
+  .qa dd { margin: 2px 0 0 0; }
+  .small { font-size: 9pt; color: #555; }
+</style>
+</head>
+<body>
+
+<!-- ───────────── Cover ───────────── -->
+<section class="cover">
+  <p class="tag">Project documentation · Interview guide</p>
+  <h1>CloudOne AI</h1>
+  <p class="lead">A browser-based cloud IDE: write code, run it in Docker, get help from an AI agent, and deploy to your own AWS EC2 server in one click.</p>
+
+  <div class="box say" style="margin-top:30px">
+    <strong>30-second pitch</strong>
+    <p>CloudOne is a full-stack cloud IDE I built with React, Node/Express, PostgreSQL and Docker. Users create a project or import one from GitHub, edit it in a Monaco editor, and run it inside an isolated Docker container with a real terminal over WebSockets. An AI agent with tool calling can read and write project files. One click deploys the app: the backend SSHes into the user's EC2 instance, builds a Docker image, puts Nginx in front of it and health-checks it. If the build fails, the AI reads the build log, fixes the code and retries.</p>
+  </div>
+
+  <h3 style="margin-top:30px">Contents</h3>
+  <ol class="toc">
+    <li>What the product does</li>
+    <li>Architecture</li>
+    <li>Tech stack and why</li>
+    <li>Code organisation</li>
+    <li>Flow 1: Authentication</li>
+    <li>Flow 2: Projects and files</li>
+    <li>Flow 3: IDE terminal (WebSocket + Docker)</li>
+    <li>Flow 4: Run button and live preview</li>
+    <li>Flow 5: AI agent (tool calling + RAG)</li>
+    <li>Flow 6: GitHub connect, import, push</li>
+    <li>Flow 7: Deployment (local and EC2, with AI self-repair)</li>
+    <li>Flow 8: VM health and maintenance</li>
+    <li>Database design</li>
+    <li>Security</li>
+    <li>Key design decisions and trade-offs</li>
+    <li>Limitations and what I would improve</li>
+    <li>Likely interview questions and answers</li>
+  </ol>
+</section>
+
+<!-- ───────────── 1. Product ───────────── -->
+<h2>1. What the product does</h2>
+<p>CloudOne puts the whole "write → run → ship" loop in one browser tab, similar to Replit plus Vercel, but it deploys to a server the user owns.</p>
+<table>
+  <tr><th style="width:26%">Feature</th><th>What the user gets</th></tr>
+  <tr><td>Accounts</td><td>Register and log in. Session is a JWT in an httpOnly cookie.</td></tr>
+  <tr><td>Dashboard</td><td>List, create, import and delete projects.</td></tr>
+  <tr><td>IDE</td><td>VS Code-style layout: file explorer, tabs, Monaco editor, status bar, terminal, AI panel, Git panel, deploy panel.</td></tr>
+  <tr><td>Terminal</td><td>A real <code>/bin/sh</code> in a Docker container. Run <code>ls</code>, <code>npm install</code>, <code>python main.py</code>, <code>git</code>.</td></tr>
+  <tr><td>Run button</td><td>Detects the project type (Vite, Next, CRA, Express, Flask, FastAPI, Django, static HTML, plain scripts), runs it in a container and shows a live preview link.</td></tr>
+  <tr><td>AI agent</td><td>Chat that can read, write, list and delete project files. Streams its answer. Optional code index for semantic search.</td></tr>
+  <tr><td>GitHub</td><td>OAuth connect, import a repo (framework detected), push changes back.</td></tr>
+  <tr><td>Deploy</td><td>One click to the user's EC2 VM (Docker + Nginx), or to local Docker. Versioned deployments, logs, stop, rollback, encrypted env vars.</td></tr>
+  <tr><td>VM health</td><td>CPU, memory, disk, swap, containers, warnings, and one-click fixes (clear build cache, add swap, restart Nginx...).</td></tr>
+</table>
+
+<!-- ───────────── 2. Architecture ───────────── -->
+<h2>2. Architecture</h2>
+<pre>
+ Browser  (React 19 + Vite, port 5173)
+   │   HTTP  /api/*   (JWT in httpOnly cookie)
+   │   WS    /ws/shell, /ws/execution   (JSON messages)
+   │   Vite dev server proxies both to the backend
+   ▼
+ Backend  (Node.js + Express 5 + ws, port 3001)  ── one process
+   ├── REST controllers ──► services ──► repositories ──► PostgreSQL + pgvector
+   ├── AI agent loop ─────────────────────────────────► OpenAI-compatible API (OpenRouter)
+   ├── GitHub OAuth / import / push ──────────────────► GitHub REST API
+   ├── /ws/shell, /ws/execution, local deploy ────────► Docker Engine (dockerode)
+   └── VM deploy, VM health ──────────── SSH (ssh2) ──► AWS EC2: Docker + Nginx
+</pre>
+<ul>
+  <li><strong>Project files are stored in PostgreSQL</strong> (<code>project_files</code>), not on disk. When a container is needed, the backend writes the files to a temp folder and mounts it.</li>
+  <li><strong>The browser never talks to Docker or the VM.</strong> Everything goes through the backend, which checks the JWT and project ownership first.</li>
+  <li><strong>One backend process</strong> serves REST, both WebSocket servers, and runs deployments in the background.</li>
+  <li>WebSocket upgrades are handled on the raw Node HTTP server's <code>upgrade</code> event and routed by path, because Express 5 would otherwise reject them.</li>
+</ul>
+
+<h3>Startup sequence (<code>backend/src/index.ts</code>)</h3>
+<ol>
+  <li>Connect to PostgreSQL (<code>SELECT 1</code>).</li>
+  <li>Run pending migrations, each in its own transaction.</li>
+  <li>Ping Docker and pull base images in the background. If Docker is down, the app still starts and logs a warning.</li>
+  <li>Create the HTTP server and the two WebSocket servers, listen on 3001.</li>
+  <li>Graceful shutdown on SIGTERM/SIGINT (10 s timeout).</li>
+</ol>
+
+<!-- ───────────── 3. Stack ───────────── -->
+<h2>3. Tech stack and why</h2>
+<table>
+  <tr><th style="width:20%">Layer</th><th style="width:32%">Technology</th><th>Why I chose it</th></tr>
+  <tr><td>Frontend</td><td>React 19, TypeScript, Vite 8, Tailwind 4, React Router 7</td><td>Fast dev server, type safety, utility CSS keeps styling next to markup.</td></tr>
+  <tr><td>Editor</td><td>Monaco (<code>@monaco-editor/react</code>)</td><td>Same editor as VS Code: syntax highlighting, IntelliSense, familiar shortcuts.</td></tr>
+  <tr><td>Terminal</td><td>xterm.js + fit / web-links addons</td><td>Real terminal emulator; handles ANSI colours, cursor movement, resize.</td></tr>
+  <tr><td>Backend</td><td>Node.js, Express 5, TypeScript</td><td>Same language as the frontend; async I/O suits streaming logs and sockets.</td></tr>
+  <tr><td>Realtime</td><td><code>ws</code> WebSockets, Server-Sent Events</td><td>WebSocket for two-way terminal I/O; SSE for one-way AI token streaming over plain HTTP.</td></tr>
+  <tr><td>Containers</td><td>Docker via <code>dockerode</code></td><td>Isolation, resource limits, same images locally and on the VM. Engine API, no CLI parsing.</td></tr>
+  <tr><td>Database</td><td>PostgreSQL + pgvector (Supabase)</td><td>Relational data and vector search in one database. No separate vector store.</td></tr>
+  <tr><td>Auth</td><td>bcrypt + JWT in httpOnly cookie</td><td>Stateless sessions; cookie is not readable by JavaScript, which limits XSS token theft.</td></tr>
+  <tr><td>AI</td><td><code>openai</code> SDK against OpenRouter</td><td>Any OpenAI-compatible model can be used by changing env vars. Tool calling and embeddings.</td></tr>
+  <tr><td>Remote deploy</td><td><code>ssh2</code>, Docker + Nginx on EC2</td><td>User owns the server and the bill; Nginx is a standard reverse proxy.</td></tr>
+  <tr><td>Git</td><td>GitHub OAuth app, GitHub REST API, <code>simple-git</code></td><td>Import, push, and commit info for deployments.</td></tr>
+</table>
+<p class="small">No ORM: SQL is written by hand in repository files, and migrations are a small custom runner. This keeps the queries visible and easy to debug.</p>
+
+<!-- ───────────── 4. Code organisation ───────────── -->
+<h2>4. Code organisation</h2>
+<p>The backend uses a layered structure. Each layer only calls the one below it.</p>
+<pre>
+ routes/        URL → controller                       e.g. POST /api/projects/:id/deploy
+ controllers/   parse request, call service, send JSON
+ services/      business logic (auth, projects, GitHub, import)
+ repositories/  SQL for one table each
+ db/            pg pool (SSL, max 5 connections), query helper, migrations
+ execution/     dockerService (Run), shellService (terminal), projectDetector, runtimes
+ websocket/     shellSocket (/ws/shell), executionSocket (/ws/execution)
+ deployment/    deploymentService (local), sshDeployService (EC2), sshService,
+                frameworkDetector (Dockerfile generation), vmHealthService
+ ai/            agentService (loop), tools, toolExecutor, embeddingService
+ middleware/    authenticate, errorHandler, requestLogger
+ utils/         ApiError, AES-256-GCM crypto, logger
+</pre>
+<p>Frontend: <code>pages/</code> (Landing, Login, Register, Dashboard, IDE, Deployment, Settings, VM health), <code>features/ide/</code> (editor, terminal, panels), <code>services/</code> (axios API clients and WebSocket clients).</p>
+<p>All API responses use one shape: <code>{ success: true, data }</code> or <code>{ success: false, error }</code>. Errors are thrown as <code>ApiError</code> and turned into JSON by one error-handler middleware.</p>
+
+<!-- ───────────── 5. Auth ───────────── -->
+<h2 class="page">5. Flow 1: Authentication</h2>
+<pre>
+ Register / Login form
+   │  POST /api/auth/register | /api/auth/login  { email, password }
+   ▼
+ authService: bcrypt.hash (12 rounds) or bcrypt.compare
+   │  sign JWT { userId }  (expires 7d)
+   ▼
+ Set-Cookie: token=&lt;JWT&gt;; HttpOnly        ──► browser stores it, JS cannot read it
+
+ Every protected request
+   cookie ──► middleware/authenticate.ts ──► jwt.verify ──► req.user ──► controller
+</pre>
+<p><strong>WebSocket auth:</strong> browsers cannot set custom headers on a WebSocket. So the frontend calls <code>GET /api/auth/token</code> (cookie-authenticated) and sends the token in the first WebSocket message (<code>init</code> or <code>run</code>). The server verifies it and checks that the user owns the project before it starts any container.</p>
+<p>Login and register pages are wrapped in a <code>PublicOnlyRoute</code> (logged-in users are redirected to the dashboard). App pages are wrapped in <code>AuthGuard</code>.</p>
+
+<!-- ───────────── 6. Projects ───────────── -->
+<h2>6. Flow 2: Projects and files</h2>
+<ul>
+  <li>A project has a name, language (<code>javascript</code>, <code>typescript</code>, <code>python</code>, <code>html</code>, <code>react</code>) and status (<code>active</code>, <code>archived</code>, <code>deleted</code>, <code>importing</code>).</li>
+  <li>Every file and folder is a row in <code>project_files</code>, unique on <code>(project_id, path)</code>.</li>
+  <li>The IDE loads all files once, opens them in Monaco tabs, and saves with <code>PUT /api/files/:fileId</code> (Ctrl+S). Run saves all unsaved tabs first.</li>
+  <li>Create, rename and delete go through the files API, with dialogs in the file explorer.</li>
+</ul>
+<div class="box"><strong>Why files in the database?</strong> One source of truth, easy backups, transactional writes, and the AI tools and the editor share the same storage. The cost is that every container needs the files copied to a temp folder first. For large projects, object storage (S3) would be the next step.</div>
+
+<!-- ───────────── 7. Terminal ───────────── -->
+<h2>7. Flow 3: IDE terminal (WebSocket + Docker)</h2>
+<pre>
+ Browser (xterm.js)            Backend (shellSocket / shellService)              Docker
+ GET /api/auth/token ───────►  returns JWT
+ open /ws/shell
+ {init, projectId, token,
+  cols, rows}  ─────────────►  1. verify JWT, check ownership
+                               2. load files from Postgres → temp folder
+                               3. createContainer ─────────────────────────────► node:22-alpine / python:3.12-alpine
+                                                                                  Tty, OpenStdin, bind temp → /app
+                               4. attach stdin/stdout (BEFORE start) ──────────►
+                               5. start: sh -c "apk add git curl &amp;&amp; exec /bin/sh"
+                               6. resize to cols × rows
+ keystroke {input} ────────►   write to container stdin ───────────────────────► shell
+ ◄──── {output} ◄──────────    raw TTY bytes ◄───────────────────────────────── output
+ window resize {resize} ───►   container.resize()
+ tab closed ───────────────►   kill → remove(force) → delete temp folder
+</pre>
+<table>
+  <tr><th style="width:28%">Container setting</th><th>Value</th></tr>
+  <tr><td>Resources</td><td>256 MB memory, 0.5 CPU</td></tr>
+  <tr><td>Network</td><td><code>bridge</code> so <code>npm install</code>, <code>pip</code>, <code>git clone</code> work</td></tr>
+  <tr><td>Security</td><td><code>no-new-privileges</code></td></tr>
+  <tr><td>Env</td><td><code>TERM=xterm-256color</code></td></tr>
+</table>
+<p><strong>Details worth mentioning:</strong> attach must happen before start with a TTY, or early output is lost. Keystrokes typed before the container is ready are buffered and flushed. One shell per socket. The terminal panel is shared: while a Run is active, input goes to the Run container.</p>
+
+<!-- ───────────── 8. Run ───────────── -->
+<h2>8. Flow 4: Run button and live preview</h2>
+<ol>
+  <li>Save dirty tabs, get a token, open <code>/ws/execution</code>, send <code>{run, projectId, token, cols, rows}</code>.</li>
+  <li>Backend verifies, loads files, and <code>projectDetector.buildRunPlan()</code> picks the image and command.</li>
+  <li>Ping Docker (10 s timeout), pull the image if missing, write files to a temp folder.</li>
+  <li>Create the container (30 s timeout): source mounted <strong>read-only</strong> at <code>/src</code>, copied to <code>/app</code> inside; cache volumes attached; port 3000 published to a <strong>random port on 127.0.0.1</strong>.</li>
+  <li>Attach, start, stream output to the terminal.</li>
+  <li>For servers: poll <code>http://127.0.0.1:&lt;port&gt;</code> every 1.5 s. On the first HTTP answer, send <code>{preview, url}</code>; the IDE shows a preview button.</li>
+  <li>Stop or exit: kill, send <code>{exit, code}</code>, remove container and temp folder.</li>
+</ol>
+<h3>How the run plan is chosen</h3>
+<table>
+  <tr><th style="width:42%">Project contains</th><th>Command</th></tr>
+  <tr><td><code>package.json</code> + vite <code>dev</code> script</td><td><code>npm install</code>, <code>npm run dev -- --host 0.0.0.0 --port 3000</code></td></tr>
+  <tr><td><code>package.json</code> + next <code>dev</code> script</td><td><code>npm run dev -- -H 0.0.0.0 -p 3000</code></td></tr>
+  <tr><td><code>package.json</code> with <code>start</code> (CRA)</td><td><code>npm install</code>, <code>npm start</code></td></tr>
+  <tr><td><code>manage.py</code></td><td><code>python manage.py runserver 0.0.0.0:3000</code></td></tr>
+  <tr><td>Python importing flask / fastapi</td><td><code>flask run</code> / <code>uvicorn module:app</code> on port 3000</td></tr>
+  <tr><td>Only HTML</td><td><code>npx serve</code> on port 3000</td></tr>
+  <tr><td>Plain JS / TS / Python script</td><td><code>node</code> / <code>npx tsx</code> / <code>python -u</code> on the entry file</td></tr>
+</table>
+<table>
+  <tr><th></th><th>Scripts</th><th>Servers</th></tr>
+  <tr><td>Memory / CPU</td><td>256 MB / 0.5</td><td>1.5 GB / 2 (dev servers need more)</td></tr>
+  <tr><td>Network</td><td><code>none</code> unless an install is needed</td><td><code>bridge</code></td></tr>
+  <tr><td>Time limit</td><td>5 minutes</td><td>4 hours</td></tr>
+</table>
+<p><strong>Caching:</strong> a per-project volume <code>cf-nm-&lt;projectId&gt;</code> for <code>node_modules</code>, and shared <code>cf-npm-cache</code> / <code>cf-pip-cache</code> volumes. The first install takes 1-3 minutes; later runs only install what changed.</p>
+
+<!-- ───────────── 9. AI ───────────── -->
+<h2 class="page">9. Flow 5: AI agent (tool calling + RAG)</h2>
+<pre>
+ AI panel ── POST /api/projects/:id/ai/chat ──► agentService   (response = Server-Sent Events)
+                                                 │
+   system prompt = project file list
+                 + top 5 relevant code chunks (pgvector cosine search, if indexed)
+                 + conversation history (ai_conversations / ai_messages)
+                                                 │
+                                                 ▼
+                           ┌──────────────► LLM (OpenRouter) ──────────┐
+                           │                                           │
+                           │   tool call? ─ yes ─► toolExecutor:       │
+                           │                       read_file           │
+                           │                       write_file          │
+                           │                       list_files          │
+                           │                       delete_file         │
+                           │                       (path + ownership   │
+                           │                        checks, DB write)  │
+                           └──── tool result ◄─────────────────────────┘
+                                 (max 10 tool calls per message)
+                                                 │ no more tool calls
+                                                 ▼
+                                    final text answer
+ Tokens, tool calls and results stream to the UI. After write/delete, the IDE refreshes the tree and tabs.
+</pre>
+<h3>Code index (RAG)</h3>
+<ol>
+  <li><code>POST /api/projects/:id/ai/index</code> splits files into chunks.</li>
+  <li>Each chunk is embedded with <code>text-embedding-3-small</code> (1536 dimensions).</li>
+  <li>Vectors are stored in <code>code_embeddings</code> with an IVFFlat cosine index.</li>
+  <li>On each chat message, the question is embedded and the 5 nearest chunks are added to the prompt.</li>
+</ol>
+<div class="box"><strong>Why tools instead of "paste the whole project into the prompt"?</strong> The model fetches only what it needs, so it works on projects larger than the context window, and every change goes through validated code paths (path checks, project ownership) rather than free-form text.</div>
+
+<!-- ───────────── 10. GitHub ───────────── -->
+<h2>10. Flow 6: GitHub connect, import, push</h2>
+<h3>Connect (OAuth)</h3>
+<pre>
+ /api/github/connect ──► github.com/login/oauth/authorize ──► user approves
+        ──► /api/github/callback?code=… ──► exchange code for access token (server-side)
+        ──► store in github_connections   (token never sent to the browser)
+</pre>
+<h3>Import a repository</h3>
+<ol>
+  <li>User picks a repo and branch. <code>GET /github/repos/:owner/:repo/detect</code> shows the detected framework.</li>
+  <li>An <code>import_locks</code> row prevents two concurrent imports of the same repo.</li>
+  <li>The project is created with status <code>importing</code>, so it is hidden until the import finishes. A failed import never shows a half-created project.</li>
+  <li>Editable text files are fetched. Skipped: <code>node_modules</code>, build folders, binaries, files over 512 KB, anything past 2,000 files.</li>
+  <li>Files are saved, the repo link (<code>git_repositories</code>, source = <code>github</code>, framework, root directory) is stored, and status flips to <code>active</code>.</li>
+</ol>
+<h3>Push</h3>
+<p>The Source Control panel commits staged files and pushes to the linked repo, or creates a new repo on first publish. Status and log endpoints show the commit history.</p>
+
+<!-- ───────────── 11. Deploy ───────────── -->
+<h2 class="page">11. Flow 7: Deployment</h2>
+<p>Each deploy creates a numbered version in <code>deployments</code> (status <code>pending → building → running | failed | stopped</code>). Log lines go to <code>deployment_logs</code> and stream to the Deployment page.</p>
+<table>
+  <tr><th style="width:18%">Target</th><th style="width:34%">When</th><th>Where it runs</th></tr>
+  <tr><td>Local</td><td>No VM connected</td><td>Docker on the backend's machine, ports 4000-4999</td></tr>
+  <tr><td>AWS EC2</td><td>VM connected in Settings</td><td>Docker on the user's VM, behind Nginx</td></tr>
+</table>
+
+<h3>EC2 deploy: projects created in the IDE</h3>
+<pre>
+  1  SSH connect                    echo ok
+  2  Bootstrap (idempotent)         install Docker (get.docker.com) and Nginx if missing
+  3  Allocate host port             from 4000; container port 80 (React/HTML) or 3000
+  4  Stop previous version          docker stop / rm old container
+  5  Upload files                   base64 over SSH into /app/&lt;name&gt;/ + generated Dockerfile
+                                    (React: 2-stage build → nginx:alpine)
+  6  Build, detached                setsid nohup docker build … &gt; build.log; echo $? &gt; build.exit
+                                    backend tails build.log every 4 s, 25 min timeout
+  7  Self-repair on failure         ┌─ create placeholders for missing relative imports
+     (up to 5 attempts)             ├─ send last 3,500 chars of build log to the AI agent
+                                    ├─ agent reads / rewrites files with its tools
+                                    └─ re-upload and rebuild
+  8  Run                            docker run -d --restart unless-stopped -p host:ctr
+                                    --memory=512m --cpus=1
+  9  Nginx                          write site config (proxy + WebSocket headers),
+                                    nginx -t, reload
+ 10  Health check                   curl localhost:&lt;port&gt; every 3 s, up to 15 times
+ 11  Save URL                       http://&lt;vm-host&gt;:&lt;port&gt;, status = running
+</pre>
+<div class="box"><strong>Why a detached build?</strong> A <code>docker build</code> of a React app can take minutes. If it ran inside the SSH session, a dropped connection would kill it. <code>setsid nohup</code> keeps it running on the VM; the backend just polls the log file and exit-code file.</div>
+
+<h3>EC2 deploy: projects imported from GitHub</h3>
+<ul>
+  <li>Fetch the latest commit of the branch; store SHA and message on the deployment (like Vercel's "Source").</li>
+  <li><code>frameworkDetector.ts</code>: use the repo's own <code>Dockerfile</code> if present, otherwise generate one for Next.js, Vite, CRA, Node, Django, FastAPI, Flask, Python or static, using the right lockfile (<code>npm ci</code>, <code>yarn</code>, <code>pnpm</code>).</li>
+  <li>Upload the repo tarball in one SFTP transfer and extract it. Monorepos use the configured root directory.</li>
+  <li>Env vars are written to <code>/app/&lt;name&gt;.env</code> (<code>chmod 600</code>), sent base64 so secrets never appear in a command line or log, and passed with <code>--env-file</code>.</li>
+  <li>Run, Nginx, health check (20 tries). On failure, the last 30 lines of <code>docker logs</code> are added to the deployment log.</li>
+</ul>
+
+<h3>Local deploy</h3>
+<p>Generate a Dockerfile by language, build image <code>cloudforge-&lt;project&gt;:&lt;deployment&gt;</code>, pick the lowest free port in 4000-4999, run with 256 MB / 0.5 CPU and <code>unless-stopped</code>, check it is still running every 2 s (15 times), save the URL.</p>
+
+<h3>Stop and rollback</h3>
+<p>Stop: <code>docker stop</code> (5 s grace) then remove, status <code>stopped</code>. Rollback: start an older version's image again. Images still referenced by a deployment are kept during cleanup so rollback keeps working.</p>
+
+<!-- ───────────── 12. VM health ───────────── -->
+<h2>12. Flow 8: VM health and maintenance</h2>
+<p>One SSH call runs a script that prints <code>KEY=value</code> lines; the backend parses them into a health report.</p>
+<table>
+  <tr><th style="width:28%">Collected</th><th>Source on the VM</th></tr>
+  <tr><td>Uptime, OS, cores, load</td><td><code>/proc/uptime</code>, <code>/etc/os-release</code>, <code>nproc</code>, <code>/proc/loadavg</code></td></tr>
+  <tr><td>Memory, swap, disk</td><td><code>free -m</code>, <code>df</code></td></tr>
+  <tr><td>Docker usage, containers</td><td><code>docker system df</code>, <code>docker ps -a</code>, <code>docker stats</code></td></tr>
+  <tr><td>Stale deploy folders</td><td><code>du</code> on <code>/app/cf-*</code>, compared with running deployments in the DB</td></tr>
+  <tr><td>OOM kills</td><td><code>dmesg</code></td></tr>
+</table>
+<p><strong>Warnings</strong> are generated from rules, for example: disk ≥ 90% (critical), no swap on a VM under 1.8 GB RAM, CPU load above 1.5× cores, reclaimable build cache ≥ 0.5 GB, a deployment marked live whose container is stopped.</p>
+<p><strong>One-click fixes:</strong> clear build cache, remove unused images (keeping rollback images), remove stale folders (skipping anything modified in the last hour), add a 2 GB swap file (persisted in <code>/etc/fstab</code>), restart Nginx. Names are checked against strict regexes before they go into any shell command.</p>
+
+<!-- ───────────── 13. Database ───────────── -->
+<h2 class="page">13. Database design</h2>
+<p>PostgreSQL with pgvector. Schema lives in <code>backend/src/db/migrate.ts</code>; a small runner applies each migration once, in a transaction, and records it in a <code>migrations</code> table.</p>
+<pre>
+ users ─┬─&lt; projects ─┬─&lt; project_files ─&lt; code_embeddings (vector 1536)
+        │             ├─&lt; ai_conversations ─&lt; ai_messages
+        │             ├── git_repositories   (1:1, source / framework / root dir)
+        │             ├─&lt; project_env_vars   (AES-256-GCM encrypted)
+        │             └─&lt; deployments ─&lt; deployment_logs
+        ├── github_connections  (1:1)
+        ├── vm_connections      (1:1)
+        └─&lt; import_locks
+</pre>
+<table>
+  <tr><th style="width:26%">Table</th><th>Holds</th></tr>
+  <tr><td><code>users</code></td><td>Accounts, bcrypt password hash</td></tr>
+  <tr><td><code>projects</code></td><td>Name, language, status</td></tr>
+  <tr><td><code>project_files</code></td><td>File and folder contents, unique on (project_id, path)</td></tr>
+  <tr><td><code>ai_conversations</code>, <code>ai_messages</code></td><td>Chat history including tool calls (JSONB)</td></tr>
+  <tr><td><code>code_embeddings</code></td><td>Code chunks + vectors, IVFFlat cosine index</td></tr>
+  <tr><td><code>github_connections</code>, <code>git_repositories</code></td><td>OAuth token per user; project ↔ repo link</td></tr>
+  <tr><td><code>deployments</code>, <code>deployment_logs</code></td><td>Version, status, URL, port, container, commit; log lines</td></tr>
+  <tr><td><code>vm_connections</code></td><td>EC2 host, user, SSH key, status</td></tr>
+  <tr><td><code>project_env_vars</code></td><td>Encrypted per-project environment variables</td></tr>
+  <tr><td><code>import_locks</code></td><td>Prevents concurrent imports of the same repo</td></tr>
+</table>
+<p>All foreign keys use <code>ON DELETE CASCADE</code>, so deleting a project removes its files, chats, embeddings and deployments. The pool always uses SSL and at most 5 connections (Supabase free tier).</p>
+
+<!-- ───────────── 14. Security ───────────── -->
+<h2>14. Security</h2>
+<table>
+  <tr><th style="width:28%">Area</th><th>What is done</th></tr>
+  <tr><td>Passwords</td><td>bcrypt, 12 rounds</td></tr>
+  <tr><td>Sessions</td><td>JWT in an httpOnly cookie; CORS limited to <code>FRONTEND_URL</code> with credentials</td></tr>
+  <tr><td>Authorization</td><td>Every project, file, AI, socket and deployment call checks that the user owns the project</td></tr>
+  <tr><td>SQL</td><td>Parameterized queries everywhere (<code>$1, $2</code>)</td></tr>
+  <tr><td>Containers</td><td>Memory and CPU limits, <code>no-new-privileges</code>, time limits, network off for plain scripts, ports bound to 127.0.0.1 for Run</td></tr>
+  <tr><td>Secrets</td><td>Env vars encrypted with AES-256-GCM; written to the VM with <code>chmod 600</code>, sent base64 so they never appear in commands or logs</td></tr>
+  <tr><td>GitHub token</td><td>Kept server-side only, never sent to the browser</td></tr>
+  <tr><td>Shell commands over SSH</td><td>Container, image and folder names validated with strict regexes before use</td></tr>
+  <tr><td>Config</td><td>Required env vars validated at startup; the app fails fast if <code>DATABASE_URL</code> or <code>JWT_SECRET</code> is missing</td></tr>
+</table>
+
+<!-- ───────────── 15. Decisions ───────────── -->
+<h2>15. Key design decisions and trade-offs</h2>
+<table>
+  <tr><th style="width:30%">Decision</th><th style="width:35%">Why</th><th>Trade-off</th></tr>
+  <tr><td>Files in PostgreSQL</td><td>One source of truth for editor, AI and deploys; transactional</td><td>Files copied to a temp folder for every container; not ideal for big binaries</td></tr>
+  <tr><td>New container per shell / run</td><td>Clean state, isolation, easy cleanup</td><td>Startup cost; terminal changes are not saved back</td></tr>
+  <tr><td>Read-only <code>/src</code> copied to <code>/app</code></td><td><code>npm install</code> is much faster inside the container than on a Windows-shared folder</td><td>Extra copy step</td></tr>
+  <tr><td>WebSocket for terminal, SSE for AI</td><td>Terminal needs two-way traffic; AI output is one-way and SSE works over normal HTTP</td><td>Two streaming mechanisms to maintain</td></tr>
+  <tr><td>Deploy to user's own EC2 over SSH</td><td>User controls the server and cost; no platform infrastructure needed</td><td>User must set up the VM; SSH key stored by the platform</td></tr>
+  <tr><td>Detached builds on the VM</td><td>Survive SSH drops</td><td>Status by polling files every 4 s</td></tr>
+  <tr><td>AI self-repair loop</td><td>Many build failures are small (missing import, typo)</td><td>Capped at 5 attempts; costs tokens; changes should be reviewed</td></tr>
+  <tr><td>pgvector instead of a vector DB</td><td>One database, simple ops</td><td>IVFFlat is approximate; fine at this scale</td></tr>
+  <tr><td>Hand-written SQL, custom migrations</td><td>Visible, debuggable queries</td><td>More boilerplate than an ORM</td></tr>
+</table>
+
+<!-- ───────────── 16. Limitations ───────────── -->
+<h2>16. Limitations and what I would improve</h2>
+<table>
+  <tr><th style="width:42%">Current limitation</th><th>Next step</th></tr>
+  <tr><td>Terminal edits are not saved to the project</td><td>Sync changed files back from the container, or mount a persistent workspace volume</td></tr>
+  <tr><td>GitHub tokens and SSH keys stored unencrypted</td><td>Encrypt with the same AES-256-GCM helper used for env vars, or a KMS / Vault</td></tr>
+  <tr><td>Containers run as root (with no-new-privileges)</td><td>Non-root user, seccomp/AppArmor profiles, or gVisor / Firecracker for untrusted code</td></tr>
+  <tr><td>Single backend process runs deployments in memory</td><td>Job queue (BullMQ / SQS) and separate workers so deploys survive restarts and scale out</td></tr>
+  <tr><td>One VM per user, HTTP URLs on ports</td><td>Domains per deployment with Let's Encrypt TLS via Nginx</td></tr>
+  <tr><td>Files in DB</td><td>Object storage (S3) for large projects</td></tr>
+  <tr><td>Few automated tests</td><td>Unit tests for detectors and parsers; integration tests for deploy with a test VM</td></tr>
+</table>
+
+<!-- ───────────── 17. Q&A ───────────── -->
+<h2 class="page">17. Likely interview questions and answers</h2>
+<dl class="qa">
+  <dt>Walk me through what happens when I click Run.</dt>
+  <dd>The IDE saves unsaved files, gets a short-lived token and opens a WebSocket. The backend checks the token and ownership, loads the files from Postgres, and a detector decides the command (for example <code>npm run dev</code> for Vite). It writes the files to a temp folder, starts a Docker container with memory and CPU limits, and streams output to xterm.js. For servers, it publishes port 3000 to a random localhost port and polls it; the first HTTP answer becomes the preview link. Stop kills and removes the container and temp folder.</dd>
+
+  <dt>How does the terminal work in the browser?</dt>
+  <dd>xterm.js only draws characters. Each keystroke is sent over a WebSocket; the backend writes it to the stdin of a Docker container started with a TTY, and sends the raw output bytes back. Resize events call <code>container.resize()</code>. So line editing, colours and Ctrl+C are handled by a real shell.</dd>
+
+  <dt>How do you authenticate WebSockets?</dt>
+  <dd>Browsers can't send custom headers on a WebSocket. The client fetches a token through a cookie-authenticated endpoint and sends it in the first message. Nothing starts until the server has verified it and checked project ownership.</dd>
+
+  <dt>How does the AI agent change files?</dt>
+  <dd>It uses tool calling. The model gets four tools: read, write, list and delete file. The backend executes each call against the database with path and ownership checks, returns the result, and loops until the model gives a text answer or hits 10 tool calls. Output streams to the UI with Server-Sent Events. For context, an optional index stores code embeddings in pgvector and the top 5 matching chunks go into the prompt.</dd>
+
+  <dt>Explain the deploy pipeline and the self-healing part.</dt>
+  <dd>Over SSH the backend makes sure Docker and Nginx are installed, uploads the code and a generated Dockerfile, and starts a detached <code>docker build</code> that writes to a log file. It polls the log. If the build fails, it first creates placeholders for missing imports, then sends the end of the log to the AI agent, which edits the files; then it rebuilds, up to five times. On success it runs the container, writes an Nginx config, reloads Nginx, health-checks with curl and saves the URL.</dd>
+
+  <dt>How do you isolate user code?</dt>
+  <dd>Each run is a fresh container with memory and CPU limits, <code>no-new-privileges</code>, a time limit, no network for plain scripts, and ports bound to 127.0.0.1. I'm clear that this is fine for your own code but not a hardened multi-tenant sandbox; for that I'd add non-root users, seccomp profiles, or microVMs like Firecracker.</dd>
+
+  <dt>Why store files in PostgreSQL?</dt>
+  <dd>The editor, the AI tools and deployments all read the same data, writes are transactional, and backups are simple. The downside is copying files for each container and poor fit for large binaries, so at scale I'd move contents to S3 and keep metadata in Postgres.</dd>
+
+  <dt>How do you keep secrets safe during deploys?</dt>
+  <dd>Env vars are encrypted with AES-256-GCM in the database. On deploy they're sent base64-encoded into a file on the VM with <code>chmod 600</code> and passed with <code>--env-file</code>, so they never show up in a command line or the build log.</dd>
+
+  <dt>How would you scale this?</dt>
+  <dd>Move deployments and builds to a job queue with separate workers, run containers on a pool of hosts or Kubernetes instead of the API machine, store files in S3, add Redis for session and rate limiting, and run several stateless API instances behind a load balancer (sticky sessions or a pub/sub layer for WebSockets).</dd>
+
+  <dt>What was the hardest bug?</dt>
+  <dd>Good candidates from this project: Express 5 rejecting WebSocket upgrades (solved by routing the raw <code>upgrade</code> event before Express), lost terminal output when attaching after start with a TTY, and long builds dying when the SSH connection dropped (solved with detached builds and log polling). Pick the one you actually worked through and explain cause, fix and how you verified it.</dd>
+
+  <dt>What would you do differently?</dt>
+  <dd>Encrypt GitHub tokens and SSH keys from day one, add a job queue for deploys early, and write tests for the project detector and the VM health parser, since they encode many edge cases.</dd>
+</dl>
+
+<div class="box say" style="margin-top:24px">
+  <strong>Closing line</strong>
+  <p>"The interesting parts of CloudOne are the systems pieces: streaming a real TTY from Docker to the browser, detecting how to run arbitrary projects, an AI agent that edits code through validated tools, and a deploy pipeline over SSH that can repair its own build failures."</p>
+</div>
+
+</body>
+</html>

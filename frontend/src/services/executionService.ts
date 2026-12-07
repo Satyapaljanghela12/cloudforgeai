@@ -11,6 +11,7 @@
 
 export type ExecutionMessage =
   | { type: 'output'; data: string }
+  | { type: 'preview'; url: string }
   | { type: 'exit'; code: number }
   | { type: 'error'; message: string };
 
@@ -32,7 +33,7 @@ export class ExecutionClient {
     this.onStatus = onStatus;
   }
 
-  run(projectId: string, token: string, cols: number, rows: number) {
+  run(projectId: string, token: string, cols: number, rows: number, debugFile?: string) {
     if (this.ws) this.close();
 
     this.ws = new WebSocket(WS_URL);
@@ -45,6 +46,7 @@ export class ExecutionClient {
         token,
         cols,
         rows,
+        debugFile,
       }));
     };
 
@@ -98,6 +100,11 @@ export class ExecutionClient {
   }
 
   stop() {
+    if (this.ws?.readyState === WebSocket.CONNECTING) {
+      this.close();
+      this.onStatus('idle');
+      return;
+    }
     if (this.ws?.readyState === WebSocket.OPEN) {
       this.ws.send(JSON.stringify({ type: 'stop' }));
     }

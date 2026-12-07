@@ -75,7 +75,7 @@ export class ShellClient {
     };
 
     this.ws.onerror = () => {
-      this.onOutput('\r\n\x1b[31m[CloudForge] Shell connection failed. Is Docker running?\x1b[0m\r\n');
+      this.onOutput('\r\n\x1b[31m[CloudOne] Shell connection failed. Is Docker running?\x1b[0m\r\n');
       this.onStatus('error');
       this.ws = null;
     };

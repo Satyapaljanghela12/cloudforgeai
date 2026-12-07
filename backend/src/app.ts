@@ -7,6 +7,7 @@ import { errorHandler } from './middleware/errorHandler';
 import healthRouter from './routes/health';
 import authRouter from './routes/auth';
 import projectsRouter from './routes/projects';
+import domainsRouter from './routes/domains';
 import { projectFileRouter, fileRouter } from './routes/files';
 import executionRouter from './routes/execution';
 import aiRouter from './routes/ai';
@@ -41,6 +42,7 @@ export function createApp(): Application {
   app.use('/api/health', healthRouter);
   app.use('/api/auth', authRouter);
   app.use('/api/projects', projectsRouter);
+  app.use('/api/projects/:id/domains', domainsRouter);
   app.use('/api/projects/:projectId/files', projectFileRouter);
   app.use('/api/files', fileRouter);
   app.use('/api/execution', executionRouter);

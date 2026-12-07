@@ -83,7 +83,7 @@ function getOpenAIClient(): OpenAI {
     baseURL: config.openaiBaseUrl,
     defaultHeaders: {
       'HTTP-Referer': 'https://cloudforge.ai',
-      'X-Title': 'CloudForge AI',
+      'X-Title': 'CloudOne AI',
     },
   });
 }

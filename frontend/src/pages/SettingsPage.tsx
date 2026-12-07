@@ -1,26 +1,141 @@
 import { useState, useEffect } from 'react';
 import type { FormEvent } from 'react';
-import { Link } from 'react-router-dom';
+import { useSearchParams } from 'react-router-dom';
 import { vmService } from '../services/vmService';
 import type { VMConnection } from '../services/vmService';
+import { githubService } from '../services/githubService';
+import type { GitHubStatus } from '../services/githubService';
+import AppShell from '../components/AppShell';
+import { GitHubIcon } from '../features/projects/ImportRepoModal';
 
 /**
- * Settings page — VM connection configuration.
- *
- * User flow:
- * 1. Create EC2 t2.micro on AWS Free Tier
- * 2. Download .pem key file
- * 3. Copy public IP from AWS console
- * 4. Paste here — CloudForge connects via SSH
- * 5. We install Docker + Nginx on their VM (once)
- * 6. Every project Deploy button now deploys to their VM
+ * Settings: GitHub account and AWS VM connection, in the dashboard's sidebar layout.
  */
 export default function SettingsPage() {
+  return (
+    <AppShell title="Settings">
+      <main className="max-w-3xl mx-auto px-6 py-8 space-y-6">
+        <GitHubSection />
+        <VmSection />
+      </main>
+    </AppShell>
+  );
+}
+
+// ── Shared pieces ─────────────────────────────────────────────────────────────
+
+function Section({ title, description, children, footer }: {
+  title: string; description: string; children: React.ReactNode; footer?: React.ReactNode;
+}) {
+  return (
+    <section className="border border-neutral-800 rounded-lg">
+      <div className="px-5 py-4 border-b border-neutral-800">
+        <h2 className="font-medium">{title}</h2>
+        <p className="text-sm text-neutral-500 mt-1">{description}</p>
+      </div>
+      <div className="p-5">{children}</div>
+      {footer && <div className="px-5 py-3 border-t border-neutral-800 bg-neutral-950 rounded-b-lg flex items-center justify-end gap-2">{footer}</div>}
+    </section>
+  );
+}
+
+function Message({ kind, text }: { kind: 'error' | 'ok'; text: string }) {
+  if (!text) return null;
+  return (
+    <p className={`text-sm rounded-md px-3 py-2 border ${kind === 'error' ? 'text-red-400 border-red-900/60' : 'text-neutral-300 border-neutral-800'}`}>
+      {text}
+    </p>
+  );
+}
+
+const inputCls = 'w-full h-9 bg-black border border-neutral-800 rounded-md px-3 text-sm text-white placeholder:text-neutral-600 focus:outline-none focus:border-neutral-500';
+const btnPrimary = 'h-8 px-3 rounded-md bg-white text-black text-sm font-medium hover:bg-neutral-200 disabled:opacity-50';
+const btnSecondary = 'h-8 px-3 rounded-md border border-neutral-800 text-sm text-neutral-200 hover:bg-neutral-900 disabled:opacity-50';
+const btnDanger = 'h-8 px-3 rounded-md border border-neutral-800 text-sm text-red-400 hover:bg-red-950/40 hover:border-red-900 disabled:opacity-50';
+
+// ── GitHub ────────────────────────────────────────────────────────────────────
+
+function GitHubSection() {
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [status, setStatus] = useState<GitHubStatus | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [ok, setOk] = useState('');
+
+  useEffect(() => {
+    githubService.getStatus().then(setStatus).catch(e => setError((e as Error).message));
+  }, []);
+
+  // Result of a connect/reconnect started from this page (GitHub redirects back here).
+  useEffect(() => {
+    const connected = searchParams.get('github_connected') === '1';
+    const err = searchParams.get('github_error');
+    if (!connected && !err) return;
+    setSearchParams({}, { replace: true });
+    queueMicrotask(() => {
+      if (connected) setOk('GitHub connected.');
+      else setError(`GitHub connection failed: ${err}`);
+    });
+  }, [searchParams, setSearchParams]);
+
+  async function disconnect() {
+    if (!confirm('Disconnect GitHub? Imported projects stay, but you can\'t deploy them or import new repos until you reconnect.')) return;
+    setBusy(true); setError('');
+    try {
+      await githubService.disconnect();
+      setStatus({ connected: false, login: null, avatarUrl: null });
+    } catch (e) { setError((e as Error).message); }
+    finally { setBusy(false); }
+  }
+
+  return (
+    <Section
+      title="GitHub"
+      description="Used to import repositories and deploy them."
+      footer={status?.connected ? (
+        <>
+          <button onClick={disconnect} disabled={busy} className={btnDanger}>{busy ? 'Disconnecting…' : 'Disconnect'}</button>
+          <button onClick={() => githubService.startOAuth({ switchAccount: true })} className={btnSecondary}>Reconnect</button>
+        </>
+      ) : status ? (
+        <button onClick={() => githubService.startOAuth()} className={`${btnPrimary} inline-flex items-center gap-2`}>
+          <GitHubIcon size={14} /> Connect GitHub
+        </button>
+      ) : null}
+    >
+      <div className="space-y-3">
+      <Message kind="error" text={error} />
+      <Message kind="ok" text={ok} />
+      {!status && !error && <p className="text-sm text-neutral-500">Loading…</p>}
+      {status?.connected && (
+        <div className="flex items-center gap-3">
+          {status.avatarUrl
+            ? <img src={status.avatarUrl} alt="" className="w-9 h-9 rounded-full" />
+            : <span className="w-9 h-9 rounded-full bg-neutral-900 flex items-center justify-center"><GitHubIcon size={16} /></span>}
+          <div className="min-w-0">
+            <p className="text-sm font-medium truncate">{status.login}</p>
+            <p className="text-xs text-neutral-500 flex items-center gap-1.5"><span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />Connected</p>
+          </div>
+        </div>
+      )}
+      {status && !status.connected && (
+        <p className="text-sm text-neutral-400">No GitHub account connected.</p>
+      )}
+      </div>
+    </Section>
+  );
+}
+
+// ── VM ────────────────────────────────────────────────────────────────────────
+
+function VmSection() {
   const [vm, setVm] = useState<VMConnection | null>(null);
+  const [loaded, setLoaded] = useState(false);
   const [saving, setSaving] = useState(false);
   const [testing, setTesting] = useState(false);
   const [error, setError] = useState('');
-  const [success, setSuccess] = useState('');
+  const [ok, setOk] = useState('');
+  const [showGuide, setShowGuide] = useState(false);
 
   const [host, setHost] = useState('');
   const [port, setPort] = useState('22');
@@ -33,23 +148,20 @@ export default function SettingsPage() {
         setVm(v);
         if (v) { setHost(v.host); setPort(String(v.port)); setUsername(v.username); }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => setLoaded(true));
   }, []);
 
   async function handleSave(e: FormEvent) {
     e.preventDefault();
-    setSaving(true); setError(''); setSuccess('');
+    setSaving(true); setError(''); setOk('');
     try {
-      await vmService.connect({ host, port: parseInt(port), username, privateKey });
-      const updated = await vmService.getStatus();
-      setVm(updated);
-      setSuccess('VM connection saved. Testing connection...');
-      setPrivateKey(''); // Clear from UI after save
-      // Run test
+      await vmService.connect({ host, port: parseInt(port, 10) || 22, username, privateKey });
+      setPrivateKey('');
       const result = await vmService.test();
       setVm(result.vm);
-      if (result.connected) setSuccess('✓ VM connected successfully! You can now deploy projects.');
-      else setError('VM saved but connection test failed. Check your IP, username, and SSH key.');
+      if (result.connected) setOk('Connected. You can deploy projects now.');
+      else setError('Saved, but the connection test failed. Check the IP, username and key, and that port 22 is open.');
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -58,12 +170,12 @@ export default function SettingsPage() {
   }
 
   async function handleTest() {
-    setTesting(true); setError(''); setSuccess('');
+    setTesting(true); setError(''); setOk('');
     try {
       const result = await vmService.test();
       setVm(result.vm);
-      if (result.connected) setSuccess('✓ Connection successful!');
-      else setError('Connection failed. Check your VM is running and SSH key is correct.');
+      if (result.connected) setOk('Connection works.');
+      else setError('Connection failed. Make sure the VM is running and the key is correct.');
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -72,143 +184,100 @@ export default function SettingsPage() {
   }
 
   async function handleDisconnect() {
+    if (!confirm('Disconnect this VM? Running apps keep running on it, but you can\'t deploy until you connect a VM again.')) return;
     await vmService.disconnect();
     setVm(null); setHost(''); setPort('22'); setUsername('ubuntu'); setPrivateKey('');
-    setSuccess('VM disconnected.');
+    setOk('VM disconnected.');
   }
 
+  const statusDot = vm?.status === 'connected' ? 'bg-emerald-500' : vm?.status === 'failed' ? 'bg-red-500' : 'bg-amber-400';
+  const statusText = vm?.status === 'connected' ? 'Connected' : vm?.status === 'failed' ? 'Connection failed' : 'Not tested';
+
   return (
-    <div className="min-h-screen bg-gray-950 text-white">
-      <nav className="border-b border-gray-800 px-6 py-3 flex items-center gap-4">
-        <Link to="/dashboard" className="text-gray-500 hover:text-white text-sm transition-colors">
-          ← Dashboard
-        </Link>
-        <span className="text-gray-700">·</span>
-        <span className="font-semibold">Settings</span>
-      </nav>
-
-      <main className="max-w-2xl mx-auto px-6 py-10 space-y-8">
-        <div>
-          <h1 className="text-2xl font-bold mb-1">VM Connection</h1>
-          <p className="text-gray-400 text-sm">
-            Connect your AWS EC2 instance to enable one-click deployments.
-          </p>
-        </div>
-
-        {/* How it works */}
-        <div className="bg-gray-900 border border-gray-800 rounded-xl p-5 space-y-3">
-          <h2 className="font-semibold flex items-center gap-2">
-            <span>📋</span> How to set up AWS EC2 (Free Tier)
-          </h2>
-          <ol className="text-sm text-gray-400 space-y-2 list-decimal list-inside">
-            <li>Go to <a href="https://aws.amazon.com/free" target="_blank" rel="noopener noreferrer" className="text-indigo-400 hover:text-indigo-300">aws.amazon.com/free</a> → sign up (requires credit card, won't charge on free tier)</li>
-            <li>Open <strong className="text-gray-300">EC2</strong> → <strong className="text-gray-300">Launch Instance</strong></li>
-            <li>Choose <strong className="text-gray-300">Ubuntu Server 22.04 LTS</strong> (Free tier eligible)</li>
-            <li>Instance type: <strong className="text-gray-300">t2.micro</strong> (free tier)</li>
-            <li>Create a new key pair → download <code className="text-green-400">.pem</code> file</li>
-            <li>Security group: allow <strong className="text-gray-300">SSH (22)</strong> and <strong className="text-gray-300">Custom TCP 4000-4999</strong> from anywhere</li>
-            <li>Launch → copy the <strong className="text-gray-300">Public IPv4 address</strong></li>
-            <li>Paste the IP, username (<code className="text-green-400">ubuntu</code>), and .pem contents below</li>
-          </ol>
-        </div>
-
-        {/* Current status */}
+    <Section
+      title="AWS VM"
+      description="The EC2 server your projects deploy to. CloudOne connects over SSH and installs Docker and Nginx on it."
+    >
+      <div className="space-y-5">
         {vm && (
-          <div className={`border rounded-xl p-4 flex items-center justify-between ${
-            vm.status === 'connected' ? 'bg-green-950 border-green-800' :
-            vm.status === 'failed' ? 'bg-red-950 border-red-800' :
-            'bg-gray-900 border-gray-800'
-          }`}>
-            <div className="flex items-center gap-3">
-              <span className={`w-2.5 h-2.5 rounded-full ${
-                vm.status === 'connected' ? 'bg-green-400' :
-                vm.status === 'failed' ? 'bg-red-400' : 'bg-yellow-400 animate-pulse'
-              }`} />
-              <div>
-                <p className="font-medium text-sm">{vm.host}:{vm.port}</p>
-                <p className="text-xs text-gray-400">
-                  {vm.username} · {vm.status === 'connected' ? 'Connected' : vm.status === 'failed' ? 'Connection failed' : 'Pending test'}
-                  {vm.lastChecked && ` · Last checked ${new Date(vm.lastChecked).toLocaleTimeString()}`}
-                </p>
-              </div>
+          <div className="flex items-center justify-between gap-4 border border-neutral-800 rounded-md px-4 py-3">
+            <div className="min-w-0">
+              <p className="text-sm font-medium font-mono truncate">{vm.username}@{vm.host}:{vm.port}</p>
+              <p className="text-xs text-neutral-500 flex items-center gap-1.5 mt-0.5">
+                <span className={`w-1.5 h-1.5 rounded-full ${statusDot}`} />
+                {statusText}
+                {vm.lastChecked && <span>· checked {new Date(vm.lastChecked).toLocaleTimeString()}</span>}
+              </p>
             </div>
-            <div className="flex items-center gap-2">
-              <button onClick={handleTest} disabled={testing}
-                className="text-xs px-3 py-1.5 rounded-lg bg-gray-800 hover:bg-gray-700 transition-colors disabled:opacity-50">
-                {testing ? 'Testing…' : 'Test Connection'}
-              </button>
-              <button onClick={handleDisconnect}
-                className="text-xs px-3 py-1.5 rounded-lg bg-red-900 hover:bg-red-800 text-red-300 transition-colors">
-                Disconnect
-              </button>
+            <div className="flex gap-2 flex-shrink-0">
+              <button onClick={handleTest} disabled={testing} className={btnSecondary}>{testing ? 'Testing…' : 'Test'}</button>
+              <button onClick={handleDisconnect} className={btnDanger}>Disconnect</button>
             </div>
           </div>
         )}
 
-        {/* Connection form */}
-        <div className="bg-gray-900 border border-gray-800 rounded-xl p-6">
-          <h2 className="font-semibold mb-4">{vm ? 'Update VM Connection' : 'Connect AWS VM'}</h2>
+        <Message kind="error" text={error} />
+        <Message kind="ok" text={ok} />
+
+        {loaded && (
           <form onSubmit={handleSave} className="space-y-4">
-            <div className="grid grid-cols-3 gap-3">
-              <div className="col-span-2 space-y-1">
-                <label className="text-xs text-gray-400">Public IP Address</label>
-                <input value={host} onChange={e => setHost(e.target.value)} required
-                  placeholder="54.123.45.67"
-                  className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-indigo-500" />
-              </div>
-              <div className="space-y-1">
-                <label className="text-xs text-gray-400">SSH Port</label>
-                <input value={port} onChange={e => setPort(e.target.value)} type="number"
-                  className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white focus:outline-none focus:border-indigo-500" />
-              </div>
+            <p className="text-sm text-neutral-300">{vm ? 'Update connection' : 'Connect a VM'}</p>
+            <div className="grid grid-cols-[1fr_6rem] gap-3">
+              <Field label="Public IP address">
+                <input value={host} onChange={e => setHost(e.target.value)} required placeholder="54.123.45.67" className={`${inputCls} font-mono`} />
+              </Field>
+              <Field label="SSH port">
+                <input value={port} onChange={e => setPort(e.target.value)} inputMode="numeric" className={`${inputCls} font-mono`} />
+              </Field>
             </div>
-
-            <div className="space-y-1">
-              <label className="text-xs text-gray-400">Username</label>
-              <input value={username} onChange={e => setUsername(e.target.value)} required
-                placeholder="ubuntu"
-                className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-sm text-white placeholder-gray-600 focus:outline-none focus:border-indigo-500" />
-              <p className="text-xs text-gray-600">Ubuntu AMI = <code>ubuntu</code> · Amazon Linux = <code>ec2-user</code></p>
-            </div>
-
-            <div className="space-y-1">
-              <label className="text-xs text-gray-400">SSH Private Key (.pem contents)</label>
+            <Field label="Username" hint="ubuntu for Ubuntu images, ec2-user for Amazon Linux">
+              <input value={username} onChange={e => setUsername(e.target.value)} required placeholder="ubuntu" className={`${inputCls} font-mono`} />
+            </Field>
+            <Field label="Private key (.pem)" hint={vm ? 'Leave empty to keep the saved key.' : 'Open the .pem file in a text editor and paste everything.'}>
               <textarea
                 value={privateKey}
                 onChange={e => setPrivateKey(e.target.value)}
                 required={!vm}
-                placeholder={vm ? '(leave blank to keep existing key)' : '-----BEGIN RSA PRIVATE KEY-----\nMIIEpAIBAAKCAQEA...\n-----END RSA PRIVATE KEY-----'}
                 rows={6}
-                className="w-full bg-gray-800 border border-gray-700 rounded-lg px-3 py-2 text-xs text-green-400 placeholder-gray-600 focus:outline-none focus:border-indigo-500 font-mono resize-none"
+                spellCheck={false}
+                placeholder={vm ? '' : '-----BEGIN RSA PRIVATE KEY-----\n…\n-----END RSA PRIVATE KEY-----'}
+                className="w-full bg-black border border-neutral-800 rounded-md px-3 py-2 text-xs text-neutral-200 placeholder:text-neutral-700 focus:outline-none focus:border-neutral-500 font-mono resize-none"
               />
-              <p className="text-xs text-gray-600">Open your .pem file in a text editor and paste the full contents here.</p>
+            </Field>
+            <div className="flex justify-end">
+              <button type="submit" disabled={saving} className={btnPrimary}>
+                {saving ? 'Connecting…' : vm ? 'Save and test' : 'Connect'}
+              </button>
             </div>
-
-            {error && <p className="text-sm text-red-400 bg-red-950 border border-red-800 px-3 py-2 rounded-lg">{error}</p>}
-            {success && <p className="text-sm text-green-400 bg-green-950 border border-green-800 px-3 py-2 rounded-lg">{success}</p>}
-
-            <button type="submit" disabled={saving}
-              className="w-full py-2.5 rounded-lg font-medium text-sm transition-all disabled:opacity-50"
-              style={{ background: 'linear-gradient(135deg, #4f46e5, #7c3aed)', boxShadow: '0 0 20px rgba(79,70,229,0.3)' }}>
-              {saving ? 'Connecting…' : vm ? 'Update Connection' : 'Connect VM'}
-            </button>
           </form>
-        </div>
-
-        {/* What happens after connecting */}
-        {vm?.status === 'connected' && (
-          <div className="bg-gray-900 border border-green-800 rounded-xl p-5">
-            <h3 className="font-semibold text-green-400 mb-2">✓ Ready to Deploy</h3>
-            <p className="text-sm text-gray-400">
-              Your VM is connected. Go to any project → click <strong className="text-white">🚀 Deploy</strong> in the dashboard.
-              CloudForge will automatically install Docker on your VM and deploy your project to a live URL.
-            </p>
-            <p className="text-sm text-gray-400 mt-2">
-              Your deployed apps will be accessible at: <code className="text-green-400">http://{vm.host}:PORT</code>
-            </p>
-          </div>
         )}
-      </main>
+
+        <div className="border-t border-neutral-800 pt-4">
+          <button onClick={() => setShowGuide(v => !v)} className="text-sm text-neutral-400 hover:text-white">
+            {showGuide ? 'Hide' : 'Show'} how to create an EC2 instance
+          </button>
+          {showGuide && (
+            <ol className="mt-3 text-sm text-neutral-400 space-y-1.5 list-decimal list-inside leading-relaxed">
+              <li>In the AWS console, open EC2 and click Launch instance.</li>
+              <li>Choose Ubuntu Server 22.04 LTS or newer.</li>
+              <li>Instance type: t3.small or larger. A 1 GB instance (t2/t3.micro) can't build most React or Next.js apps.</li>
+              <li>Create a key pair and download the <code className="text-neutral-200">.pem</code> file.</li>
+              <li>Security group: allow SSH (22), HTTP (80) and Custom TCP 4000–4100 from anywhere.</li>
+              <li>Launch it, copy the Public IPv4 address, and paste it above with the key.</li>
+            </ol>
+          )}
+        </div>
+      </div>
+    </Section>
+  );
+}
+
+function Field({ label, hint, children }: { label: string; hint?: string; children: React.ReactNode }) {
+  return (
+    <div className="space-y-1.5">
+      <label className="text-xs text-neutral-400">{label}</label>
+      {children}
+      {hint && <p className="text-xs text-neutral-600">{hint}</p>}
     </div>
   );
 }

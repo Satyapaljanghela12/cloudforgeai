@@ -30,9 +30,9 @@ export default function RenameDialog({ file, onConfirm, onCancel }: Props) {
   }
 
   return (
-    <div className="fixed inset-0 bg-black/60 flex items-center justify-center z-50 p-4">
-      <div className="bg-gray-900 border border-gray-700 rounded-lg w-full max-w-sm">
-        <div className="px-5 py-4 border-b border-gray-800">
+    <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 p-4">
+      <div className="bg-[#252526] border border-[#3c3c3c] rounded-lg w-full max-w-sm">
+        <div className="px-5 py-4 border-b border-[#3c3c3c]">
           <h2 className="text-sm font-medium">Rename</h2>
         </div>
         <form onSubmit={handleSubmit} className="px-5 py-4 space-y-4">
@@ -41,15 +41,15 @@ export default function RenameDialog({ file, onConfirm, onCancel }: Props) {
             type="text"
             value={name}
             onChange={(e) => setName(e.target.value)}
-            className="w-full bg-gray-800 border border-gray-700 rounded px-3 py-2 text-sm text-white placeholder-gray-500 focus:outline-none focus:border-indigo-500"
+            className="w-full bg-[#3c3c3c] border border-[#3c3c3c] rounded px-3 py-2 text-sm text-white placeholder-[#8b8b8b] focus:outline-none focus:border-[#007fd4]"
           />
           <div className="flex gap-2">
             <button type="button" onClick={onCancel}
-              className="flex-1 border border-gray-700 text-gray-300 text-sm py-1.5 rounded hover:border-gray-500 transition-colors">
+              className="flex-1 border border-[#3c3c3c] text-[#cccccc] text-sm py-1.5 rounded hover:border-[#6b6b6b] transition-colors">
               Cancel
             </button>
             <button type="submit" disabled={!name.trim() || name.trim() === file.name}
-              className="flex-1 bg-indigo-600 hover:bg-indigo-500 disabled:bg-indigo-800 disabled:cursor-not-allowed text-white text-sm py-1.5 rounded transition-colors">
+              className="flex-1 bg-[#0e639c] hover:bg-[#1177bb] disabled:bg-[#0e639c80] disabled:cursor-not-allowed text-white text-sm py-1.5 rounded transition-colors">
               Rename
             </button>
           </div>
