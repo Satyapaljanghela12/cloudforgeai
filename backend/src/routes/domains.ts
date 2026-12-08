@@ -11,6 +11,7 @@ import { normalizeHostname, targetAddress, verifyDns } from '../deployment/domai
 import { installDomain, uninstallDomain, updateDomainBackend } from '../deployment/domainProxy';
 import { ApiError } from '../utils/ApiError';
 import { logger } from '../utils/logger';
+import { encryptField, decryptField } from '../utils/crypto';
 
 const router = Router({ mergeParams: true });
 interface Domain {
@@ -37,7 +38,7 @@ router.get<{ id: string }>('/', async (req, res) => {
   const address = eligible ? await targetAddress(vm.host) : null;
   const canonical = eligible && live?.url ? new URL(live.url).hostname : '';
   const cname = canonical.endsWith('.sslip.io') || (config.deployDomain && canonical.endsWith('.' + config.deployDomain)) ? canonical : null;
-  const domains = rows.rows.map(({ vm_host, ...domain }) => ({ ...domain, originalVm: vm?.host === vm_host }));
+  const domains = rows.rows.map(({ vm_host, ...domain }) => ({ ...domain, originalVm: vm?.host === decryptField(vm_host) }));
   res.json({ success: true, data: { domains, address, cname } });
 });
 
@@ -48,7 +49,7 @@ router.post<{ id: string }>('/', async (req, res) => {
   if (!live?.containerId?.startsWith('cf-') || vm?.status !== 'connected') throw ApiError.conflict('Deploy this project to a connected VM first.');
   const hostname = normalizeHostname(req.body?.hostname, ['sslip.io', config.deployDomain, new URL(config.frontendUrl).hostname, vm.host, 'localhost', 'local']);
   await query(`INSERT INTO project_domains(project_id, hostname, token, vm_host) VALUES($1,$2,$3,$4)
-    ON CONFLICT(project_id, hostname) DO NOTHING`, [project, hostname, randomBytes(24).toString('hex'), vm.host]);
+    ON CONFLICT(project_id, hostname) DO NOTHING`, [project, hostname, randomBytes(24).toString('hex'), encryptField(vm.host)]);
   res.status(201).json({ success: true });
 });
 
@@ -71,7 +72,7 @@ router.post<{ id: string; domainId: string; action: string }>('/:domainId/:actio
     if (action === 'remove' && domain.status === 'pending') {
       await remove();
     } else {
-      if (!vm || vm.host !== domain.vm_host) throw ApiError.conflict('Reconnect the original VM to manage this domain.');
+      if (!vm || vm.host !== decryptField(domain.vm_host)) throw ApiError.conflict('Reconnect the original VM to manage this domain.');
       const ssh = (cmd: string, onLog?: (line: string) => void, timeout?: number) =>
         runSSH(vm.host, vm.port, vm.username, vm.privateKey, cmd, onLog, timeout);
       if (action === 'remove') {

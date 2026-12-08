@@ -1,3 +1,4 @@
+import type { PoolClient } from 'pg';
 import { pool } from './pool';
 import { logger } from '../utils/logger';
 
@@ -30,6 +31,23 @@ interface Migration {
   id: string;      // e.g. "001_create_users"
   sql: string;
 }
+
+/**
+ * Enable row level security on every table in the public schema. With RLS on and no
+ * policies, roles that don't own the tables (e.g. Supabase anon/authenticated via the
+ * REST API) get no rows. The backend connects as the table owner, so it is unaffected.
+ * Idempotent: enabling RLS on a table that already has it is a no-op.
+ */
+const ENABLE_RLS_SQL = `
+  DO $$
+  DECLARE t text;
+  BEGIN
+    FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+      EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+    END LOOP;
+  END
+  $$;
+`;
 
 // ── Migrations — add new ones at the END only ─────────────────────────────────
 
@@ -322,6 +340,22 @@ const migrations: Migration[] = [
       deployment_id uuid NOT NULL REFERENCES deployments(id) ON DELETE CASCADE,
       expires_at timestamptz NOT NULL)`,
   },
+  {
+    // Sensitive columns are now stored AES-256-GCM encrypted (see utils/crypto.ts and
+    // db/encryptExisting.ts). port becomes TEXT so it can hold ciphertext; the repo name
+    // gets a blind index (keyed hash) so lookups still work without the plaintext.
+    id: '016_encrypt_sensitive_columns',
+    sql: `
+      ALTER TABLE vm_connections ALTER COLUMN port DROP DEFAULT;
+      ALTER TABLE vm_connections ALTER COLUMN port TYPE TEXT USING port::text;
+      ALTER TABLE git_repositories ADD COLUMN IF NOT EXISTS github_repo_bidx TEXT;
+      CREATE INDEX IF NOT EXISTS git_repositories_repo_bidx_idx ON git_repositories (github_repo_bidx);
+    `,
+  },
+  {
+    id: '017_enable_rls',
+    sql: ENABLE_RLS_SQL,
+  },
 ];
 
 // ── Migration runner ──────────────────────────────────────────────────────────
@@ -364,8 +398,15 @@ export async function runMigrations(): Promise<void> {
       }
     }
 
+    await enableRowLevelSecurity(client);
+
     logger.info('All migrations up to date');
   } finally {
     client.release();
   }
+}
+
+/** Runs after every migration pass so tables added later are covered too. */
+async function enableRowLevelSecurity(client: PoolClient): Promise<void> {
+  await client.query(ENABLE_RLS_SQL);
 }

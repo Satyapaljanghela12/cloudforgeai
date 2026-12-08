@@ -4,6 +4,7 @@ import { config } from './config/env';
 import { logger } from './utils/logger';
 import { connectDatabase } from './db/pool';
 import { runMigrations } from './db/migrate';
+import { encryptExistingData } from './db/encryptExisting';
 import { createExecutionWebSocketServer } from './websocket/executionSocket';
 import { createShellWebSocketServer } from './websocket/shellSocket';
 import { checkDocker } from './execution/dockerService';
@@ -12,6 +13,9 @@ import { initDeploymentDocker } from './deployment/deploymentService';
 async function main(): Promise<void> {
   await connectDatabase();
   await runMigrations();
+  await encryptExistingData().catch((err) =>
+    logger.error('Encrypting existing data failed', { error: (err as Error).message }),
+  );
   await checkDocker();
   await initDeploymentDocker();
 

@@ -1,4 +1,5 @@
 import { query, queryOne } from '../db/query';
+import { encryptField, decryptField } from '../utils/crypto';
 
 export type DeploymentStatus = 'pending' | 'building' | 'running' | 'failed' | 'stopped';
 
@@ -39,7 +40,7 @@ interface DeploymentRow {
 function rowToDeployment(r: DeploymentRow): Deployment {
   return {
     id: r.id, projectId: r.project_id, userId: r.user_id,
-    version: r.version, status: r.status, url: r.url,
+    version: r.version, status: r.status, url: r.url == null ? null : decryptField(r.url),
     containerId: r.container_id, port: r.port, error: r.error,
     branch: r.branch ?? null, commitSha: r.commit_sha ?? null, commitMessage: r.commit_message ?? null,
     createdAt: r.created_at, updatedAt: r.updated_at,
@@ -54,7 +55,7 @@ export const deploymentRepository = {
         retired AS (UPDATE deployments d SET status='stopped',updated_at=NOW() FROM candidate c
         WHERE d.project_id=c.project_id AND d.id<>c.id AND d.status='running')
         SELECT id FROM candidate`,
-      [id, url, container, port],
+      [id, encryptField(url), container, port],
     );
     if (!r.rowCount) throw new Error('Deployment no longer owns the promotion.');
   },
@@ -125,7 +126,7 @@ export const deploymentRepository = {
          error        = COALESCE($6, error),
          updated_at   = NOW()
        WHERE id = $1 RETURNING *`,
-      [id, data.status ?? null, data.url ?? null, data.containerId ?? null, data.port ?? null, data.error ?? null],
+      [id, data.status ?? null, data.url != null ? encryptField(data.url) : null, data.containerId ?? null, data.port ?? null, data.error ?? null],
     );
     return row ? rowToDeployment(row) : null;
   },

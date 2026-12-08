@@ -243,7 +243,7 @@ async function runAndPublish(opts: {
     const certId = 'app-' + createHash('sha256').update(hostname).digest('hex').slice(0, 32);
     await installDomain(ssh, projectId, certId, hostname);
     await updateDomainBackend(ssh, projectId, containerName, hostPort);
-    const publicResponse = await fetch(url+'/?_cf_verify='+deploymentId, {redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(15000)});
+    const publicResponse = await fetch(url+'/?_cf_verify='+deploymentId, {redirect:'manual',signal:AbortSignal.timeout(15000)});
     await publicResponse.body?.cancel();
     if (publicResponse.headers.get('x-cloudforge-deployment')!==containerName) throw new Error('Public route did not reach the candidate container.');
     if (publicResponse.status<200 || publicResponse.status>=400) throw new ApplicationFailure('Application returned public HTTP '+publicResponse.status);

@@ -1,6 +1,8 @@
 import { Client } from 'ssh2';
 import { query, queryOne } from '../db/query';
 import { logger } from '../utils/logger';
+import { ApiError } from '../utils/ApiError';
+import { encryptField, decryptField } from '../utils/crypto';
 
 /**
  * SSH service — manages SSH connections to user-provided AWS VMs.
@@ -40,7 +42,7 @@ interface VMRow {
   id: string;
   user_id: string;
   host: string;
-  port: number;
+  port: string;
   username: string;
   private_key: string;
   status: 'pending' | 'connected' | 'failed';
@@ -144,11 +146,11 @@ async function executeSSH(host: string, port: number, username: string, privateK
     } catch (err) {
       if (!(err instanceof TransientHandshakeError)) throw err;
       if (attempt >= CONNECTION_ATTEMPTS) {
-        throw new Error(`SSH handshake to ${host}:${port} failed after ${attempt} attempts (${err.message}). Check VM health and SSH reachability from the CloudOne backend.`);
+        throw new Error(`SSH handshake to the VM failed after ${attempt} attempts (${err.message}). Check VM health and SSH reachability from the CloudOne backend.`);
       }
       const delay = attempt * 2000;
       const message = `SSH handshake interrupted (${err.message}). Reconnecting in ${delay / 1000}s, attempt ${attempt + 1}/${CONNECTION_ATTEMPTS}.`;
-      logger.warn(message, { host, port });
+      logger.warn(message);
       onRetry?.(message);
       await new Promise(resolve => setTimeout(resolve, delay));
     }
@@ -193,7 +195,13 @@ export const vmRepository = {
          host = EXCLUDED.host, port = EXCLUDED.port,
          username = EXCLUDED.username, private_key = EXCLUDED.private_key,
          status = 'pending', updated_at = NOW()`,
-      [data.userId, data.host, data.port, data.username, data.privateKey]
+      [
+        data.userId,
+        encryptField(data.host),
+        encryptField(String(data.port)),
+        encryptField(data.username),
+        encryptField(data.privateKey),
+      ]
     );
   },
 
@@ -202,9 +210,14 @@ export const vmRepository = {
       'SELECT * FROM vm_connections WHERE user_id = $1', [userId]
     );
     if (!row) return null;
+    const portText = decryptField(String(row.port));
+    const port = /^\d+$/.test(portText.trim()) ? parseInt(portText, 10) : NaN;
+    if (!Number.isInteger(port) || port < 1 || port > 65535) {
+      throw ApiError.badRequest('Stored VM connection is invalid. Please reconnect the VM.');
+    }
     return {
-      id: row.id, userId: row.user_id, host: row.host, port: row.port,
-      username: row.username, privateKey: row.private_key,
+      id: row.id, userId: row.user_id, host: decryptField(row.host), port,
+      username: decryptField(row.username), privateKey: decryptField(row.private_key),
       status: row.status, lastChecked: row.last_checked, createdAt: row.created_at,
     };
   },
@@ -239,11 +252,11 @@ export async function testVMConnection(userId: string): Promise<boolean> {
   try {
     await runSSH(vm.host, vm.port, vm.username, vm.privateKey, 'echo "cloudforge-ok"');
     await vmRepository.updateStatus(userId, 'connected');
-    logger.info('VM connection test passed', { userId, host: vm.host });
+    logger.info('VM connection test passed', { userId });
     return true;
   } catch (err) {
     await vmRepository.updateStatus(userId, 'failed');
-    logger.warn('VM connection test failed', { userId, host: vm.host, error: (err as Error).message });
+    logger.warn('VM connection test failed', { userId, error: (err as Error).message });
     return false;
   }
 }

@@ -10,6 +10,7 @@ import { detectFramework, FRAMEWORK_LABELS, type Framework } from '../deployment
 import { ApiError } from '../utils/ApiError';
 import { logger } from '../utils/logger';
 import { query } from '../db/query';
+import { blindIndex } from '../utils/crypto';
 
 /**
  * Imports a GitHub repo as a CloudOne project, Vercel-style.
@@ -167,7 +168,8 @@ export async function importRepo(userId: string, input: {
 
   // Lock so two simultaneous imports of the same repo can't both create a project.
   // A lock older than 15 minutes is from a crashed import and is taken over.
-  const repoKey = `${input.repo.toLowerCase()}|${rootDirectory}`;
+  // Stored as a keyed hash so the repo name is not kept in plaintext.
+  const repoKey = blindIndex(`${input.repo}|${rootDirectory}`);
   await query(`DELETE FROM import_locks WHERE user_id = $1 AND repo_key = $2 AND created_at < NOW() - INTERVAL '15 minutes'`, [userId, repoKey]);
   const locked = await query(
     `INSERT INTO import_locks (user_id, repo_key) VALUES ($1, $2) ON CONFLICT DO NOTHING RETURNING repo_key`,

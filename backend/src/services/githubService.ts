@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto';
 import { config } from '../config/env';
 import { query, queryOne } from '../db/query';
 import { logger } from '../utils/logger';
+import { encryptField, decryptField, blindIndex } from '../utils/crypto';
 
 /**
  * GitHub OAuth service.
@@ -110,7 +111,7 @@ export const githubService = {
          access_token = EXCLUDED.access_token,
          avatar_url   = EXCLUDED.avatar_url,
          updated_at   = NOW()`,
-      [userId, githubId, githubLogin, accessToken, avatarUrl],
+      [userId, githubId, githubLogin, encryptField(accessToken), avatarUrl],
     );
     logger.info('GitHub connection saved', { userId, githubLogin });
   },
@@ -128,7 +129,7 @@ export const githubService = {
     return {
       id: row.github_id,
       login: row.github_login,
-      accessToken: row.access_token,
+      accessToken: decryptField(row.access_token),
       avatarUrl: row.avatar_url,
     };
   },
@@ -167,13 +168,14 @@ export const githubService = {
    */
   async linkRepo(projectId: string, githubRepo: string, defaultBranch: string): Promise<void> {
     await query(
-      `INSERT INTO git_repositories (project_id, github_repo, default_branch)
-       VALUES ($1, $2, $3)
+      `INSERT INTO git_repositories (project_id, github_repo, github_repo_bidx, default_branch)
+       VALUES ($1, $2, $3, $4)
        ON CONFLICT (project_id) DO UPDATE SET
-         github_repo    = EXCLUDED.github_repo,
-         default_branch = EXCLUDED.default_branch,
-         updated_at     = NOW()`,
-      [projectId, githubRepo, defaultBranch],
+         github_repo      = EXCLUDED.github_repo,
+         github_repo_bidx = EXCLUDED.github_repo_bidx,
+         default_branch   = EXCLUDED.default_branch,
+         updated_at       = NOW()`,
+      [projectId, encryptField(githubRepo), blindIndex(githubRepo), defaultBranch],
     );
   },
 
@@ -196,7 +198,7 @@ export const githubService = {
     );
     if (!row) return null;
     return {
-      githubRepo: row.github_repo,
+      githubRepo: decryptField(row.github_repo),
       defaultBranch: row.default_branch,
       source: row.source === 'github' ? 'github' : 'ide',
       framework: row.framework,
@@ -209,23 +211,33 @@ export const githubService = {
     const row = await queryOne<{ id: string }>(
       `SELECT p.id FROM projects p JOIN git_repositories g ON g.project_id = p.id
        WHERE p.user_id = $1 AND g.source = 'github' AND p.status IN ('active', 'importing')
-         AND lower(g.github_repo) = lower($2) AND g.root_directory = $3
+         AND g.github_repo_bidx = $2 AND g.root_directory = $3
        ORDER BY p.created_at LIMIT 1`,
-      [userId, githubRepo, rootDirectory],
+      [userId, blindIndex(githubRepo), rootDirectory],
     );
     return row?.id ?? null;
   },
 
   /** Full names ("owner/repo", lowercased) the user has already imported. */
   async listImportedRepos(userId: string): Promise<Array<{ repo: string; projectId: string }>> {
-    const res = await query<{ repo: string; project_id: string }>(
-      `SELECT DISTINCT ON (lower(g.github_repo)) lower(g.github_repo) AS repo, p.id AS project_id
+    const res = await query<{ github_repo: string; github_repo_bidx: string | null; project_id: string }>(
+      `SELECT g.github_repo, g.github_repo_bidx, p.id AS project_id
        FROM projects p JOIN git_repositories g ON g.project_id = p.id
        WHERE p.user_id = $1 AND g.source = 'github' AND p.status = 'active'
-       ORDER BY lower(g.github_repo), p.created_at`,
+       ORDER BY p.created_at`,
       [userId],
     );
-    return res.rows.map((r) => ({ repo: r.repo, projectId: r.project_id }));
+    // Oldest project wins for each repo, matching the previous DISTINCT ON behaviour.
+    const seen = new Set<string>();
+    const out: Array<{ repo: string; projectId: string }> = [];
+    for (const r of res.rows) {
+      const repo = decryptField(r.github_repo);
+      const key = r.github_repo_bidx ?? blindIndex(repo);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ repo: repo.toLowerCase(), projectId: r.project_id });
+    }
+    return out;
   },
 
   /** Link a project to a repo it was imported from (deploys pull from GitHub). */
@@ -237,13 +249,14 @@ export const githubService = {
     rootDirectory: string,
   ): Promise<void> {
     await query(
-      `INSERT INTO git_repositories (project_id, github_repo, default_branch, source, framework, root_directory)
-       VALUES ($1, $2, $3, 'github', $4, $5)
+      `INSERT INTO git_repositories (project_id, github_repo, github_repo_bidx, default_branch, source, framework, root_directory)
+       VALUES ($1, $2, $3, $4, 'github', $5, $6)
        ON CONFLICT (project_id) DO UPDATE SET
-         github_repo = EXCLUDED.github_repo, default_branch = EXCLUDED.default_branch,
+         github_repo = EXCLUDED.github_repo, github_repo_bidx = EXCLUDED.github_repo_bidx,
+         default_branch = EXCLUDED.default_branch,
          source = 'github', framework = EXCLUDED.framework, root_directory = EXCLUDED.root_directory,
          updated_at = NOW()`,
-      [projectId, githubRepo, branch, framework, rootDirectory],
+      [projectId, encryptField(githubRepo), blindIndex(githubRepo), branch, framework, rootDirectory],
     );
   },
 
