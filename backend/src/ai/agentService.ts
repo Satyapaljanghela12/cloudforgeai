@@ -105,7 +105,10 @@ Guidelines:
 - Explain what you're doing and why, especially architectural decisions
 - If you encounter an error in a tool result, diagnose it and try to fix it
 - Keep responses focused and practical
-- Never expose secrets or environment variables in code you write`;
+- Never expose secrets or environment variables in code you write
+- When you create or change files, use the write_file tool. Do NOT paste full file contents into your reply. Afterwards, briefly list which files you changed and what each one does.
+- Format replies in concise Markdown: short paragraphs, bullet lists, \`inline code\` for file names and commands. Use fenced code blocks with a language tag only for short snippets (under about 20 lines) the user needs to see.
+- Use headings only in longer answers. Do not use horizontal rules (---). Avoid wide tables, because the chat panel is narrow.`;
 
   // ── Reconstruct message history for OpenAI ────────────────────────────────
   type OAIMessage = OpenAI.Chat.ChatCompletionMessageParam;

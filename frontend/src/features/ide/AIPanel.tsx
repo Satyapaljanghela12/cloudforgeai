@@ -3,6 +3,7 @@ import type { FormEvent } from 'react';
 import { streamChat, loadHistory, clearHistory, indexProject, getIndexStatus } from '../../services/aiService';
 import type { ChatMessage } from '../../types/ai';
 import type { ProjectFile } from '../../types';
+import { AssistantMarkdown } from './AssistantMarkdown';
 
 interface Props {
   projectId: string;
@@ -325,7 +326,7 @@ export default function AIPanel({ projectId, activeFile, onFilesChanged }: Props
 
 // ── Message bubble ────────────────────────────────────────────────────────────
 
-function MessageBubble({ message }: { message: ChatMessage }) {
+export function MessageBubble({ message }: { message: ChatMessage }) {
   const [expanded, setExpanded] = useState<Set<number>>(new Set());
 
   if (message.role === 'user') {
@@ -348,7 +349,8 @@ function MessageBubble({ message }: { message: ChatMessage }) {
               <button
                 onClick={() => setExpanded((prev) => {
                   const next = new Set(prev);
-                  next.has(i) ? next.delete(i) : next.add(i);
+                  if (next.has(i)) next.delete(i);
+                  else next.add(i);
                   return next;
                 })}
                 className="flex items-center gap-1.5 text-[#858585] hover:text-[#cccccc] transition-colors"
@@ -376,10 +378,13 @@ function MessageBubble({ message }: { message: ChatMessage }) {
 
       {/* Assistant text */}
       {(message.content || message.streaming) && (
-        <div className="text-xs text-[#cccccc] whitespace-pre-wrap leading-relaxed">
-          {message.content}
+        <div className="text-xs text-[#cccccc] leading-relaxed min-w-0">
+          {message.content && <AssistantMarkdown content={message.content} />}
           {message.streaming && (
-            <span className="inline-block w-1.5 h-3 bg-[#007acc] animate-pulse ml-0.5 align-middle" />
+            <span
+              data-testid="ai-streaming-cursor"
+              className="inline-block w-1.5 h-3 bg-[#007acc] animate-pulse ml-0.5 align-middle"
+            />
           )}
         </div>
       )}
