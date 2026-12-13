@@ -356,6 +356,15 @@ const migrations: Migration[] = [
     id: '017_enable_rls',
     sql: ENABLE_RLS_SQL,
   },
+  {
+    // Where a deployment runs: 'vm' = the user's own EC2 VM, 'managed' = CloudOne hosting.
+    // Existing rows stay 'vm'. slug is the DNS label used for managed deployments.
+    id: '018_deployment_target',
+    sql: `
+      ALTER TABLE deployments ADD COLUMN IF NOT EXISTS target TEXT NOT NULL DEFAULT 'vm' CHECK (target IN ('vm','managed'));
+      ALTER TABLE deployments ADD COLUMN IF NOT EXISTS slug TEXT;
+    `,
+  },
 ];
 
 // ── Migration runner ──────────────────────────────────────────────────────────

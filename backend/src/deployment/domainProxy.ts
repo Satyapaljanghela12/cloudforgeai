@@ -8,12 +8,12 @@ function upstreamFile(projectId: string): string {
 }
 
 // Serialize changes across backend processes and concurrent projects on the VM.
-function locked(ssh: Ssh, script: string) {
+export function locked(ssh: Ssh, script: string) {
   const encoded = Buffer.from('set -eu\n' + script).toString('base64');
   return ssh(`printf %s '${encoded}' | base64 -d | sudo flock -w 180 /run/cloudforge-domains.lock bash -se`, undefined, 300_000);
 }
 
-function writeConfig(file: string, content: string) {
+export function writeConfig(file: string, content: string) {
   const encoded = Buffer.from(content).toString('base64');
   return `printf %s '${encoded}' | base64 -d > ${file}.new
 mv ${file}.new ${file}`;

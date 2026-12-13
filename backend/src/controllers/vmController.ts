@@ -4,6 +4,8 @@ import { deploymentRepository } from '../repositories/deploymentRepository';
 import { deployToVM, stopVMDeployment, rollbackToDeployment, getRuntimeLogs } from '../deployment/sshDeployService';
 import { projectService } from '../services/projectService';
 import { ApiError } from '../utils/ApiError';
+import { startManagedDeploy, stopManagedDeployment, rollbackManaged, managedRuntimeLogs } from '../deployment/managedDeployService';
+import { parseDeployTarget } from '../deployment/deployTarget';
 
 export const vmController = {
   /**
@@ -75,8 +77,16 @@ export const vmController = {
     try {
       const projectId = req.params.id as string;
       const userId = req.user!.id;
+      const target = parseDeployTarget(req.body);
 
       await projectService.getProject(projectId, userId);
+
+      if (target === 'managed') {
+        // CloudOne hosting: never touches the user's VM.
+        const deployment = await startManagedDeploy(userId, projectId);
+        res.status(202).json({ success: true, data: { deployment } });
+        return;
+      }
 
       // One deployment at a time per project. A stuck one (no update in 30 min) is
       // marked failed so it can't block the project forever.
@@ -112,6 +122,11 @@ export const vmController = {
       const userId = req.user!.id;
       const target = await deploymentRepository.findById(req.params.deploymentId as string);
       if (!target || target.userId !== userId) throw ApiError.notFound('Deployment not found');
+      if (target.target === 'managed') {
+        const deployment = await rollbackManaged(target);
+        res.status(202).json({ success: true, data: { deployment } });
+        return;
+      }
       if (!target.containerId) throw ApiError.badRequest('This deployment never finished building, so there is nothing to roll back to.');
 
       const running = await deploymentRepository.findRunning(target.projectId);
@@ -134,6 +149,12 @@ export const vmController = {
    */
   async runtimeLogs(req: Request, res: Response, next: NextFunction): Promise<void> {
     try {
+      const deployment = await deploymentRepository.findById(req.params.deploymentId as string);
+      if (!deployment || deployment.userId !== req.user!.id) throw ApiError.notFound('Deployment not found');
+      if (deployment.target === 'managed') {
+        res.json({ success: true, data: await managedRuntimeLogs(deployment) });
+        return;
+      }
       const tail = Number(req.query.tail ?? 300) || 300;
       const result = await getRuntimeLogs(req.params.deploymentId as string, req.user!.id, tail)
         .catch((e: Error) => { throw e.message === 'Deployment not found' ? ApiError.notFound(e.message) : e; });
@@ -148,6 +169,11 @@ export const vmController = {
     try {
       const deployment = await deploymentRepository.findById(req.params.deploymentId as string);
       if (!deployment || deployment.userId !== req.user!.id) throw ApiError.notFound('Deployment not found');
+      if (deployment.target === 'managed') {
+        await stopManagedDeployment(deployment);
+        res.json({ success: true });
+        return;
+      }
       await stopVMDeployment(deployment.id, req.user!.id);
       res.json({ success: true });
     } catch (err) { next(err); }

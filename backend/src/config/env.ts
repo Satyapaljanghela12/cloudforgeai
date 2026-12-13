@@ -90,4 +90,22 @@ export const config = {
   // Port range for deployed containers (4000–4999)
   deployPortMin: parseInt(optionalEnv('DEPLOY_PORT_MIN', '4000'), 10),
   deployPortMax: parseInt(optionalEnv('DEPLOY_PORT_MAX', '4999'), 10),
+
+  // ── CloudOne managed hosting ──────────────────────────────────────────────
+  //
+  // Shared apps host reached over SSH; images are pushed to ECR using the
+  // default AWS credential chain (EC2 instance role), never static keys.
+  appsHost: optionalEnv('APPS_HOST', ''),
+  appsSshUser: optionalEnv('APPS_SSH_USER', 'ubuntu'),
+  appsSshPort: parseInt(optionalEnv('APPS_SSH_PORT', '22'), 10),
+  appsSshKeyPath: optionalEnv('APPS_SSH_KEY_PATH', ''),
+  appsDomain: optionalEnv('APPS_DOMAIN', '').trim().toLowerCase(),
+  awsRegion: optionalEnv('AWS_REGION', 'eu-north-1'),
+  ecrRepository: optionalEnv('ECR_REPOSITORY', ''),
+  certbotEmail: optionalEnv('CERTBOT_EMAIL', ''),
 } as const;
+
+/** True when every setting required for CloudOne managed hosting is present. */
+export function isManagedHostingConfigured(): boolean {
+  return Boolean(config.appsHost && config.appsSshKeyPath && config.appsDomain && config.ecrRepository);
+}

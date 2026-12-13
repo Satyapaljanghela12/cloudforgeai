@@ -2,6 +2,7 @@ import { query, queryOne } from '../db/query';
 import { encryptField, decryptField } from '../utils/crypto';
 
 export type DeploymentStatus = 'pending' | 'building' | 'running' | 'failed' | 'stopped';
+export type DeploymentTarget = 'vm' | 'managed';
 
 export interface Deployment {
   id: string;
@@ -16,6 +17,8 @@ export interface Deployment {
   branch: string | null;
   commitSha: string | null;
   commitMessage: string | null;
+  target: DeploymentTarget;
+  slug: string | null;
   createdAt: Date;
   updatedAt: Date;
 }
@@ -33,6 +36,8 @@ interface DeploymentRow {
   branch: string | null;
   commit_sha: string | null;
   commit_message: string | null;
+  target: DeploymentTarget | null;
+  slug: string | null;
   created_at: Date;
   updated_at: Date;
 }
@@ -43,6 +48,7 @@ function rowToDeployment(r: DeploymentRow): Deployment {
     version: r.version, status: r.status, url: r.url == null ? null : decryptField(r.url),
     containerId: r.container_id, port: r.port, error: r.error,
     branch: r.branch ?? null, commitSha: r.commit_sha ?? null, commitMessage: r.commit_message ?? null,
+    target: r.target === 'managed' ? 'managed' : 'vm', slug: r.slug ?? null,
     createdAt: r.created_at, updatedAt: r.updated_at,
   };
 }
@@ -97,11 +103,17 @@ export const deploymentRepository = {
     );
     return row?.repair_attempts ?? null;
   },
-  async create(data: { projectId: string; userId: string; version: number }): Promise<Deployment> {
+  async create(data: {
+    projectId: string;
+    userId: string;
+    version: number;
+    target?: DeploymentTarget;
+    slug?: string | null;
+  }): Promise<Deployment> {
     const row = await queryOne<DeploymentRow>(
-      `INSERT INTO deployments (project_id, user_id, version)
-       VALUES ($1, $2, $3) RETURNING *`,
-      [data.projectId, data.userId, data.version],
+      `INSERT INTO deployments (project_id, user_id, version, target, slug)
+       VALUES ($1, $2, $3, $4, $5) RETURNING *`,
+      [data.projectId, data.userId, data.version, data.target ?? 'vm', data.slug ?? null],
     );
     if (!row) throw new Error('Failed to create deployment');
     return rowToDeployment(row);
@@ -197,5 +209,13 @@ export const deploymentRepository = {
       `SELECT port FROM deployments WHERE status = 'running' AND port IS NOT NULL`,
     );
     return new Set(result.rows.map((r) => r.port));
+  },
+
+  /** Host ports held by running managed (CloudOne-hosted) deployments. */
+  async findRunningManagedPorts(): Promise<number[]> {
+    const result = await query<{ port: number }>(
+      `SELECT port FROM deployments WHERE target = 'managed' AND status = 'running' AND port IS NOT NULL`,
+    );
+    return result.rows.map((r) => r.port);
   },
 };

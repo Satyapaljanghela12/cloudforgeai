@@ -3,8 +3,10 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { projectService } from '../services/projectService';
 import { deploymentService } from '../services/deploymentService';
 import { githubService } from '../services/githubService';
-import type { Deployment } from '../services/deploymentService';
+import type { Deployment, DeployTarget } from '../services/deploymentService';
 import type { Project } from '../types';
+import DeployTargetModal from '../features/deployments/DeployTargetModal';
+import DeployTargetBadge from '../features/deployments/DeployTargetBadge';
 import GitHubProjectView from '../features/deployments/GitHubProjectView';
 import RepairHistory from '../features/deployments/RepairHistory';
 import CustomDomains from '../features/deployments/CustomDomains';
@@ -77,6 +79,7 @@ function IdeDeploymentPage() {
   const [liveUrl, setLiveUrl] = useState<string | null>(null);
   const [deployError, setDeployError] = useState('');
   const [copied, setCopied] = useState(false);
+  const [choosingTarget, setChoosingTarget] = useState(false);
   const logsRef = useRef<HTMLDivElement>(null);
   const stopStreamRef = useRef<(() => void) | null>(null);
 
@@ -122,7 +125,7 @@ function IdeDeploymentPage() {
     setSteps(prev => prev.map((s, i) => i === stepIdx ? { ...s, status } : s));
   }
 
-  const handleDeploy = useCallback(async () => {
+  const handleDeploy = useCallback(async (target: DeployTarget) => {
     if (!projectId) return;
     setDeploying(true);
     setDeployError('');
@@ -133,7 +136,7 @@ function IdeDeploymentPage() {
     advanceStep(0, 'running');
 
     try {
-      const deployment = await deploymentService.deploy(projectId);
+      const deployment = await deploymentService.deploy(projectId, target);
       setDeployments(prev => [deployment, ...prev]);
 
       advanceStep(0, 'done');
@@ -280,7 +283,7 @@ function IdeDeploymentPage() {
               </p>
             </div>
             <button
-              onClick={handleDeploy}
+              onClick={() => setChoosingTarget(true)}
               disabled={deploying}
               className="flex items-center gap-2 px-5 py-2.5 rounded-lg font-medium text-sm transition-all"
               style={{
@@ -321,6 +324,12 @@ function IdeDeploymentPage() {
             <div className="mt-4 bg-red-950 border border-red-800 text-red-300 text-sm px-4 py-3 rounded-lg">
               {deployError}
             </div>
+          )}
+          {choosingTarget && (
+            <DeployTargetModal
+              onClose={() => setChoosingTarget(false)}
+              onConfirm={(target) => { void handleDeploy(target); }}
+            />
           )}
         </div>
 
@@ -387,7 +396,7 @@ function IdeDeploymentPage() {
                   <div className="flex items-center gap-3">
                     <StatusDot status={d.status} />
                     <div>
-                      <p className="text-sm font-medium">v{d.version}</p>
+                      <p className="text-sm font-medium flex items-center gap-2">v{d.version} <DeployTargetBadge target={d.target} /></p>
                       <p className="text-xs text-gray-500">
                         {new Date(d.createdAt).toLocaleDateString()} {new Date(d.createdAt).toLocaleTimeString()}
                       </p>

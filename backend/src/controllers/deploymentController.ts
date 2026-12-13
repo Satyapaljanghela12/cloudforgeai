@@ -5,8 +5,22 @@ import { deployToVM, stopVMDeployment } from '../deployment/sshDeployService';
 import { vmRepository } from '../deployment/sshService';
 import { projectService } from '../services/projectService';
 import { ApiError } from '../utils/ApiError';
+import { config, isManagedHostingConfigured } from '../config/env';
+import { startManagedDeploy, stopManagedDeployment } from '../deployment/managedDeployService';
+import { parseDeployTarget } from '../deployment/deployTarget';
 
 export const deploymentController = {
+
+  /**
+   * GET /api/deployments/managed/status
+   * Whether CloudOne hosting is available, and the domain apps are served under.
+   */
+  async managedStatus(_req: Request, res: Response, next: NextFunction): Promise<void> {
+    try {
+      const configured = isManagedHostingConfigured();
+      res.json({ success: true, data: { configured, domain: configured && config.appsDomain ? config.appsDomain : null } });
+    } catch (err) { next(err); }
+  },
 
   /**
    * POST /api/projects/:id/deploy
@@ -22,9 +36,30 @@ export const deploymentController = {
     try {
       const projectId = req.params.id as string;
       const userId = req.user!.id;
+      const target = parseDeployTarget(req.body);
 
       await projectService.getProject(projectId, userId);
 
+      if (target === 'managed') {
+        // CloudOne hosting: never touches the user's VM or the local Docker flow.
+        const deployment = await startManagedDeploy(userId, projectId);
+        res.status(202).json({ success: true, data: { deployment, target: 'managed' } });
+        return;
+      }
+
+      if (target === 'vm') {
+        const connected = await vmRepository.get(userId);
+        if (!connected || connected.status !== 'connected') {
+          throw ApiError.badRequest('Connect your AWS VM first in Settings → VM Connection.');
+        }
+        const version = await deploymentRepository.getNextVersion(projectId);
+        const deployment = await deploymentRepository.create({ projectId, userId, version, target: 'vm' });
+        deployToVM(deployment.id, projectId, userId).catch(() => {});
+        res.status(202).json({ success: true, data: { deployment, target: 'vm' } });
+        return;
+      }
+
+      // No target given: legacy behaviour (VM if connected, otherwise local).
       const version = await deploymentRepository.getNextVersion(projectId);
       const deployment = await deploymentRepository.create({ projectId, userId, version });
 
@@ -126,6 +161,12 @@ export const deploymentController = {
     try {
       const deployment = await deploymentRepository.findById(req.params.deploymentId as string);
       if (!deployment || deployment.userId !== req.user!.id) throw ApiError.notFound('Deployment not found');
+
+      if (deployment.target === 'managed') {
+        await stopManagedDeployment(deployment);
+        res.json({ success: true });
+        return;
+      }
 
       // Try VM stop first, fall back to local
       const vm = await vmRepository.get(req.user!.id);

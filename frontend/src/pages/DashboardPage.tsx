@@ -9,8 +9,9 @@ import CreateProjectModal from '../features/projects/CreateProjectModal';
 import ImportRepoModal, { GitHubIcon } from '../features/projects/ImportRepoModal';
 import { githubService } from '../services/githubService';
 import { deploymentService } from '../services/deploymentService';
-import type { ProjectSource } from '../services/deploymentService';
+import type { DeployTarget, ProjectSource } from '../services/deploymentService';
 import AppShell from '../components/AppShell';
+import DeployTargetModal from '../features/deployments/DeployTargetModal';
 
 type View = 'grid' | 'list';
 
@@ -57,6 +58,8 @@ export default function DashboardPage() {
   const [view, setView] = useState<View>(() => (localStorage.getItem('cf-dashboard-view') === 'list' ? 'list' : 'grid'));
   const searchRef = useRef<HTMLInputElement>(null);
   const importDeployStarted = useRef<Set<string>>(new Set());
+  const [importDeployProject, setImportDeployProject] = useState<Project | null>(null);
+  const importDeployChosen = useRef(false);
 
   // GitHub OAuth callback result
   useEffect(() => {
@@ -111,10 +114,24 @@ export default function DashboardPage() {
     if (importDeployStarted.current.has(project.id)) return; // never start the first deploy twice
     importDeployStarted.current.add(project.id);
     setProjects((prev) => (prev.some((p) => p.id === project.id) ? prev : [project, ...prev]));
+    // Ask where to deploy first; the deploy itself runs in handleImportDeploy.
+    importDeployChosen.current = false;
+    setImportDeployProject(project);
+  }
+
+  /** Deploy the just-imported project to the chosen target, then open its page. */
+  async function handleImportDeploy(project: Project, target: DeployTarget) {
+    importDeployChosen.current = true;
     let deployError: string | null = null;
-    try { await deploymentService.deploy(project.id); }
+    try { await deploymentService.deploy(project.id, target); }
     catch (err) { deployError = (err as Error).message; }
     navigate(`/deployments/${project.id}`, { state: { deployError } });
+  }
+
+  /** Target picker closed. Without a choice the project page opens with no deployment started. */
+  function handleImportDeployClosed(project: Project) {
+    setImportDeployProject(null);
+    if (!importDeployChosen.current) navigate(`/deployments/${project.id}`);
   }
 
   function handleCreated(project: Project) {
@@ -258,6 +275,12 @@ export default function DashboardPage() {
       {showImport && (
         <ImportRepoModal githubConnected={githubConnected} onClose={() => setShowImport(false)} onImported={handleImported}
           onOpenExisting={(id) => { setShowImport(false); navigate(`/deployments/${id}`); }} />
+      )}
+      {importDeployProject && (
+        <DeployTargetModal
+          onClose={() => handleImportDeployClosed(importDeployProject)}
+          onConfirm={(target) => handleImportDeploy(importDeployProject, target)}
+        />
       )}
     </AppShell>
   );

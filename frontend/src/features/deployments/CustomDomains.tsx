@@ -8,7 +8,7 @@ interface Domain {
   originalVm: boolean;
   status: 'pending' | 'provisioning' | 'active';
 }
-interface DomainList { domains: Domain[]; address: string | null; cname: string | null }
+interface DomainList { domains: Domain[]; address: string | null; cname: string | null; managed?: boolean }
 
 export default function CustomDomains({ projectId, productionId }: { projectId: string; productionId?: string }) {
   const endpoint = `/projects/${projectId}/domains`;
@@ -41,7 +41,8 @@ export default function CustomDomains({ projectId, productionId }: { projectId: 
       <input aria-label="Custom hostname" required value={hostname} onChange={e => setHostname(e.target.value)}
         placeholder="app.example.com" className="min-w-0 flex-1 rounded border border-gray-700 bg-gray-950 px-3 py-2" />
       <button disabled={!!busy || !hostname.trim()} className="rounded bg-indigo-600 px-4 py-2 text-white disabled:opacity-50">Add domain</button>
-    </form> : data ? <p>Deploy this project to a connected VM to add a domain.</p> : !error && <p>Loading domains…</p>}
+    </form> : data?.managed ? <p>This project is live on CloudOne hosting. Custom domains are only available for deployments on your own EC2 VM.</p>
+      : data ? <p>Deploy this project to a connected VM to add a domain.</p> : !error && <p>Loading domains…</p>}
     {error && <p role="alert" className="text-red-300">{error}</p>}
     {data?.domains.map(d => <div key={d.id} className="space-y-3 border-t border-gray-800 pt-4">
       <div className="flex flex-wrap items-center justify-between gap-2">

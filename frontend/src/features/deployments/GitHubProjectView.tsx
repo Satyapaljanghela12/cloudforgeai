@@ -3,7 +3,9 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { projectService } from '../../services/projectService';
 import { deploymentService } from '../../services/deploymentService';
 import { githubService } from '../../services/githubService';
-import type { Deployment, EnvVarSummary, ProjectSource } from '../../services/deploymentService';
+import type { Deployment, DeployTarget, EnvVarSummary, ProjectSource } from '../../services/deploymentService';
+import DeployTargetModal from './DeployTargetModal';
+import DeployTargetBadge from './DeployTargetBadge';
 import type { Project } from '../../types';
 import { GitHubIcon } from '../projects/ImportRepoModal';
 import AppShell from '../../components/AppShell';
@@ -53,6 +55,7 @@ export default function GitHubProjectView() {
   const [creator, setCreator] = useState<{ login: string | null; avatarUrl: string | null }>({ login: null, avatarUrl: null });
   const [showRollback, setShowRollback] = useState(false);
   const [rollingBack, setRollingBack] = useState(false);
+  const [choosingTarget, setChoosingTarget] = useState(false);
   const stopStreamRef = useRef<(() => void) | null>(null);
   const logsRef = useRef<HTMLDivElement>(null);
 
@@ -140,13 +143,13 @@ export default function GitHubProjectView() {
     }
   }
 
-  async function handleDeploy() {
+  async function handleDeploy(target: DeployTarget) {
     if (!projectId) return;
     setDeploying(true);
     setError('');
     setTab('overview');
     try {
-      followDeployment(await deploymentService.deploy(projectId));
+      followDeployment(await deploymentService.deploy(projectId, target));
     } catch (err) {
       setError((err as Error).message);
       setDeploying(false);
@@ -188,6 +191,7 @@ export default function GitHubProjectView() {
                       <button key={d.id} onClick={() => handleRollback(d)}
                         className="w-full text-left px-4 py-2 text-sm hover:bg-gray-900">
                         <span className="font-medium">v{d.version}</span>
+                        <DeployTargetBadge target={d.target} className="ml-2" />
                         {d.commitSha && <span className="font-mono text-gray-500 ml-2">{d.commitSha.slice(0, 7)}</span>}
                         <span className="block text-xs text-gray-500 truncate">{d.commitMessage ?? ''} · {timeAgo(d.createdAt)}</span>
                       </button>
@@ -197,10 +201,16 @@ export default function GitHubProjectView() {
               )}
             </div>
           )}
-          <button onClick={handleDeploy} disabled={building}
+          <button onClick={() => setChoosingTarget(true)} disabled={building}
             className="text-sm bg-white text-black font-medium px-4 py-1.5 rounded-md hover:bg-gray-200 disabled:opacity-50">
             {building && !rollingBack ? 'Deploying…' : prod ? 'Redeploy' : 'Deploy'}
           </button>
+          {choosingTarget && (
+            <DeployTargetModal
+              onClose={() => setChoosingTarget(false)}
+              onConfirm={(target) => { void handleDeploy(target); }}
+            />
+          )}
         </>
       }
     >
@@ -249,7 +259,12 @@ export default function GitHubProjectView() {
                       : <span className="text-gray-500">None</span>}
                   </Detail>
                   <div className="grid grid-cols-2 gap-4">
-                    <Detail label="Status"><StatusBadge status={prod?.status ?? latest?.status ?? 'stopped'} /></Detail>
+                    <Detail label="Status">
+                      <span className="flex items-center gap-2">
+                        <StatusBadge status={prod?.status ?? latest?.status ?? 'stopped'} />
+                        {prod && <DeployTargetBadge target={prod.target} />}
+                      </span>
+                    </Detail>
                     <Detail label="Created">
                       {prod ? (
                         <span className="flex items-center gap-1.5 min-w-0">
@@ -307,7 +322,7 @@ export default function GitHubProjectView() {
               {deployments.map(d => (
                 <div key={d.id} className="grid grid-cols-[1fr_auto] md:grid-cols-[200px_140px_1fr_auto] gap-4 items-center px-5 py-4 text-sm">
                   <div className="min-w-0">
-                    <p className="font-medium truncate">v{d.version}</p>
+                    <p className="font-medium truncate flex items-center gap-2">v{d.version} <DeployTargetBadge target={d.target} /></p>
                     <p className="text-xs text-gray-500">{d.id === prod?.id ? 'Production · Current' : 'Production'}</p>
                   </div>
                   <div className="hidden md:block"><StatusBadge status={d.status} /></div>
@@ -387,7 +402,7 @@ function RuntimeLogs({ production }: { production: Deployment | null }) {
       </div>
       {error && <div className="bg-red-950 border-b border-red-800 text-red-300 text-sm px-5 py-2">{error}</div>}
       <div ref={boxRef} className="h-[28rem] overflow-y-auto p-4 font-mono text-xs bg-black leading-relaxed">
-        {!running && <p className="text-yellow-400">The production container isn't running on the VM.</p>}
+        {!running && <p className="text-yellow-400">The production container isn't running {production.target === 'managed' ? 'on CloudOne hosting' : 'on the VM'}.</p>}
         {running && !text.trim() && <p className="text-gray-600">No output yet. Your app hasn't logged anything.</p>}
         {text.split('\n').filter(Boolean).map((line, i) => {
           // docker --timestamps prefix: 2026-12-03T10:00:00.123456789Z

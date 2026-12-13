@@ -11,6 +11,8 @@ projectDeploymentRouter.get('/', deploymentController.list);
 // Per-deployment routes — /api/deployments/:deploymentId
 const deploymentRouter = Router();
 deploymentRouter.use(authenticate);
+// Must stay above '/:deploymentId' so 'managed' is not treated as an id.
+deploymentRouter.get('/managed/status', deploymentController.managedStatus);
 deploymentRouter.get('/:deploymentId', deploymentController.get);
 deploymentRouter.get('/:deploymentId/logs', deploymentController.getLogs);
 deploymentRouter.post('/:deploymentId/stop', deploymentController.stop);

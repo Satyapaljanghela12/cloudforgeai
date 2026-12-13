@@ -13,6 +13,9 @@ import { ApiError } from '../utils/ApiError';
 import { logger } from '../utils/logger';
 import { encryptField, decryptField } from '../utils/crypto';
 
+const MANAGED_DOMAINS_MESSAGE =
+  'Custom domains only work with deployments on your own VM. The live deployment is CloudOne-hosted; deploy to your VM to use custom domains.';
+
 const router = Router({ mergeParams: true });
 interface Domain {
   id: string;
@@ -34,18 +37,21 @@ router.get<{ id: string }>('/', async (req, res) => {
     query<Domain>('SELECT id, hostname, token, vm_host, status FROM project_domains WHERE project_id=$1 ORDER BY hostname', [project]),
     vmRepository.getPublic(req.user!.id), deploymentRepository.findRunning(project),
   ]);
-  const eligible = vm?.status === 'connected' && !!live?.containerId?.startsWith('cf-');
+  // Managed containers are named cf-app-*, so check the target, not only the prefix.
+  const managed = live?.target === 'managed';
+  const eligible = !managed && vm?.status === 'connected' && !!live?.containerId?.startsWith('cf-');
   const address = eligible ? await targetAddress(vm.host) : null;
   const canonical = eligible && live?.url ? new URL(live.url).hostname : '';
   const cname = canonical.endsWith('.sslip.io') || (config.deployDomain && canonical.endsWith('.' + config.deployDomain)) ? canonical : null;
   const domains = rows.rows.map(({ vm_host, ...domain }) => ({ ...domain, originalVm: vm?.host === decryptField(vm_host) }));
-  res.json({ success: true, data: { domains, address, cname } });
+  res.json({ success: true, data: { domains, address, cname, managed } });
 });
 
 router.post<{ id: string }>('/', async (req, res) => {
   const project = String(req.params.id);
   const vm = await vmRepository.getPublic(req.user!.id);
   const live = await deploymentRepository.findRunning(project);
+  if (live?.target === 'managed') throw ApiError.badRequest(MANAGED_DOMAINS_MESSAGE);
   if (!live?.containerId?.startsWith('cf-') || vm?.status !== 'connected') throw ApiError.conflict('Deploy this project to a connected VM first.');
   const hostname = normalizeHostname(req.body?.hostname, ['sslip.io', config.deployDomain, new URL(config.frontendUrl).hostname, vm.host, 'localhost', 'local']);
   await query(`INSERT INTO project_domains(project_id, hostname, token, vm_host) VALUES($1,$2,$3,$4)
@@ -79,6 +85,7 @@ router.post<{ id: string; domainId: string; action: string }>('/:domainId/:actio
         await uninstallDomain(ssh, domain.id);
         await remove();
       } else {
+        if (live?.target === 'managed') throw ApiError.badRequest(MANAGED_DOMAINS_MESSAGE);
         if (!live?.port || !live.containerId?.startsWith('cf-')) throw ApiError.conflict('Deploy the app to the VM first.');
         await verifyDns(domain.hostname, domain.token, await targetAddress(vm.host));
         try {

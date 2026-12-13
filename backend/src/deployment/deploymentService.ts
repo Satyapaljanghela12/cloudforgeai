@@ -63,6 +63,11 @@ function getDocker(): Dockerode {
 
 let docker = getDocker();
 
+/** The Docker client used for deployments (resolved by initDeploymentDocker on Windows). */
+export function getDeploymentDocker(): Dockerode {
+  return docker;
+}
+
 export async function initDeploymentDocker(): Promise<void> {
   if (process.platform !== 'win32') return;
   for (const socketPath of WINDOWS_PIPES) {
@@ -162,6 +167,20 @@ export async function stopDeployment(deploymentId: string): Promise<void> {
   await deploymentRepository.update(deploymentId, { status: 'stopped' });
 }
 
+/**
+ * Replace `source` with the contents of a GitHub tarball (one top-level folder stripped)
+ * and check that `source/root` resolves inside it. Returns the build context path.
+ */
+export async function extractRepoTarball(bytes: Buffer, source: string, root: string): Promise<string> {
+  const context = path.join(source, root);
+  await fs.rm(source, { recursive: true, force: true });
+  await fs.mkdir(source);
+  await pipeline(Readable.from([bytes]), tar.x({ cwd: source, strip: 1, preservePaths: false }));
+  if ((await fs.realpath(context)) !== (await fs.realpath(source).then((p) => path.join(p, root))))
+    throw new Error('Invalid build context.');
+  return context;
+}
+
 const exec = promisify(execFile);
 const localDocker: DockerCommand = async (args, onLog, timeout = 120000) => {
   try {
@@ -223,11 +242,7 @@ export async function deployProject(deploymentId: string, projectId: string, use
     const files = (await fileRepository.findAllByProject(projectId)).filter((f) => !f.isDirectory);
     async function checkout(sha: string) {
       const bytes = await githubService.downloadTarball(conn!.accessToken, linked!.githubRepo, sha);
-      await fs.rm(source, { recursive: true, force: true });
-      await fs.mkdir(source);
-      await pipeline(Readable.from([bytes]), tar.x({ cwd: source, strip: 1, preservePaths: false }));
-      if ((await fs.realpath(context)) !== (await fs.realpath(source).then((p) => path.join(p, root))))
-        throw new Error('Invalid build context.');
+      await extractRepoTarball(bytes, source, root);
     }
     if (linked?.source === 'github') {
       if (!conn) throw new Error('GitHub connection unavailable.');

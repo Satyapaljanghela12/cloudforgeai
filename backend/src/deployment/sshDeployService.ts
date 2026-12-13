@@ -17,7 +17,7 @@ import { installDomain, updateDomainBackend, stopDomainBackend } from './domainP
 
 // ── Dockerfile generation ─────────────────────────────────────────────────────
 
-function generateDockerfile(language: string, filePaths: string[]): string {
+export function generateDockerfile(language: string, filePaths: string[]): string {
   const hasPackageJson = filePaths.includes('package.json');
   const hasRequirements = filePaths.includes('requirements.txt');
 
@@ -84,7 +84,7 @@ CMD ["node", "index.js"]
   }
 }
 
-function getNginxPort(language: string): number {
+export function getNginxPort(language: string): number {
   // nginx-based images serve on 80; node/python serve on 3000
   return language === 'react' || language === 'html' ? 80 : 3000;
 }
@@ -161,7 +161,7 @@ async function runDetachedBuild(
 
 // ── Shared helpers for running a built image ──────────────────────────────────
 
-type Ssh = (cmd: string, onLog?: (l: string) => void, timeoutMs?: number) => Promise<string>;
+export type Ssh = (cmd: string, onLog?: (l: string) => void, timeoutMs?: number) => Promise<string>;
 
 // /app and Docker may be on different filesystems.
 async function checkBuildStorage(ssh: Ssh, addLog: (msg: string) => Promise<void>): Promise<void> {
@@ -193,12 +193,13 @@ async function allocateHostPort(): Promise<number> {
  * Values go through base64 so no secret appears in a command line or the build log.
  * Returns the docker flag to use ('' when there are none).
  */
-async function writeEnvFile(ssh: Ssh, containerName: string, env: Record<string, string>): Promise<string> {
+export async function writeEnvFile(
+  ssh: Ssh, containerName: string, env: Record<string, string>, file = `/app/${containerName}.env`
+): Promise<string> {
   const keys = Object.keys(env);
   if (keys.length === 0) return '';
   // docker --env-file is one KEY=VALUE per line; newlines inside values aren't supported.
   const body = keys.map(k => `${k}=${env[k].replace(/\r?\n/g, ' ')}`).join('\n') + '\n';
-  const file = `/app/${containerName}.env`;
   await ssh(`umask 077; printf '%s' "${Buffer.from(body).toString('base64')}" | base64 -d > ${file}`);
   return `--env-file ${file}`;
 }
@@ -431,7 +432,7 @@ export async function deployToVM(deploymentId: string, projectId: string, userId
 const CONTAINER_NAME_RE = /^cf-[a-z0-9-]{1,80}$/;
 
 /** Port the app listens on inside the container, derived the same way the deploy did. */
-async function containerPortFor(projectId: string, language: string): Promise<number> {
+export async function containerPortFor(projectId: string, language: string): Promise<number> {
   const linked = await githubService.getLinkedRepo(projectId);
   if (linked?.source === 'github') {
     return ['static', 'vite', 'cra'].includes(linked.framework ?? '') ? 80 : 3000;

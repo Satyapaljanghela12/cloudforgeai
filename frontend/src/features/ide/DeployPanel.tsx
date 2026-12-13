@@ -1,7 +1,9 @@
 import { useState, useEffect, useRef } from 'react';
 import { Link } from 'react-router-dom';
 import { deploymentService } from '../../services/deploymentService';
-import type { Deployment, DeploymentStatus } from '../../services/deploymentService';
+import type { Deployment, DeploymentStatus, DeployTarget } from '../../services/deploymentService';
+import DeployTargetModal from '../deployments/DeployTargetModal';
+import DeployTargetBadge from '../deployments/DeployTargetBadge';
 
 interface Props {
   projectId: string;
@@ -30,6 +32,7 @@ export default function DeployPanel({ projectId }: Props) {
   const [activeDeploymentId, setActiveDeploymentId] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [choosingTarget, setChoosingTarget] = useState(false);
   const logsEndRef = useRef<HTMLDivElement>(null);
   const stopStreamRef = useRef<(() => void) | null>(null);
 
@@ -48,13 +51,13 @@ export default function DeployPanel({ projectId }: Props) {
     return () => { stopStreamRef.current?.(); };
   }, []);
 
-  async function handleDeploy() {
+  async function handleDeploy(target: DeployTarget) {
     setDeploying(true);
     setError('');
     setLogs(['🚀 Starting deployment...']);
 
     try {
-      const deployment = await deploymentService.deploy(projectId);
+      const deployment = await deploymentService.deploy(projectId, target);
       setDeployments(prev => [deployment, ...prev]);
       setActiveDeploymentId(deployment.id);
 
@@ -107,7 +110,7 @@ export default function DeployPanel({ projectId }: Props) {
         {/* Deploy button */}
         <div className="px-3 py-3" style={{ borderBottom: '1px solid #3c3c3c' }}>
           <button
-            onClick={handleDeploy}
+            onClick={() => setChoosingTarget(true)}
             disabled={deploying}
             className="w-full flex items-center justify-center gap-2 py-2 rounded font-medium transition-colors"
             style={{
@@ -131,6 +134,12 @@ export default function DeployPanel({ projectId }: Props) {
 
           {error && (
             <p className="mt-2" style={{ color: '#f48771' }}>{error}</p>
+          )}
+          {choosingTarget && (
+            <DeployTargetModal
+              onClose={() => setChoosingTarget(false)}
+              onConfirm={(target) => { void handleDeploy(target); }}
+            />
           )}
         </div>
 
@@ -216,7 +225,10 @@ export default function DeployPanel({ projectId }: Props) {
                   <div className="flex items-center gap-2 min-w-0">
                     <span>{STATUS_ICON[d.status]}</span>
                     <div className="min-w-0">
-                      <div style={{ color: '#cccccc' }}>v{d.version}</div>
+                      <div className="flex items-center gap-1.5" style={{ color: '#cccccc' }}>
+                        v{d.version}
+                        <DeployTargetBadge target={d.target} />
+                      </div>
                       <div style={{ color: '#858585', fontSize: 10 }}>
                         {new Date(d.createdAt).toLocaleDateString()} {new Date(d.createdAt).toLocaleTimeString()}
                       </div>

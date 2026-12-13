@@ -13,8 +13,18 @@ export interface Deployment {
   branch: string | null;
   commitSha: string | null;
   commitMessage: string | null;
+  /** 'managed' = CloudOne hosting, 'vm' = the user's EC2 VM. Missing on very old API responses. */
+  target?: DeployTarget;
+  slug?: string | null;
   createdAt: string;
   updatedAt: string;
+}
+
+export type DeployTarget = 'vm' | 'managed';
+
+export interface ManagedStatus {
+  configured: boolean;
+  domain: string | null;
 }
 
 /** Where a project came from, plus its production and latest deployment. */
@@ -39,11 +49,17 @@ export interface DeploymentLog {
 }
 
 export const deploymentService = {
-  async deploy(projectId: string): Promise<Deployment> {
+  async deploy(projectId: string, target?: DeployTarget): Promise<Deployment> {
     const res = await api.post<{ success: boolean; data: { deployment: Deployment } }>(
-      `/projects/${projectId}/deploy`, {}
+      `/projects/${projectId}/deploy`, target ? { target } : {}
     );
     return res.data.data.deployment;
+  },
+
+  /** Whether CloudOne hosting is available and which domain apps are served under. */
+  async getManagedStatus(): Promise<ManagedStatus> {
+    const res = await api.get<{ success: boolean; data: ManagedStatus }>('/deployments/managed/status');
+    return res.data.data;
   },
 
   async list(projectId: string): Promise<Deployment[]> {
