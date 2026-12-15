@@ -77,6 +77,9 @@ export const config = {
   githubClientId: optionalEnv('GITHUB_CLIENT_ID', ''),
   githubClientSecret: optionalEnv('GITHUB_CLIENT_SECRET', ''),
   githubCallbackUrl: optionalEnv('GITHUB_CALLBACK_URL', 'http://localhost:3001/api/github/callback'),
+  // Public URL GitHub posts push events to (auto-deploy). Optional: in production it
+  // defaults to <FRONTEND_URL origin>/api/github/webhook. See githubWebhookUrl().
+  githubWebhookUrl: optionalEnv('GITHUB_WEBHOOK_URL', '').trim(),
 
   // ── Deployment ────────────────────────────────────────────────────────────
   //
@@ -108,4 +111,22 @@ export const config = {
 /** True when every setting required for CloudOne managed hosting is present. */
 export function isManagedHostingConfigured(): boolean {
   return Boolean(config.appsHost && config.appsSshKeyPath && config.appsDomain && config.ecrRepository);
+}
+
+/**
+ * URL GitHub should deliver push webhooks to, or null when auto-deploy is unavailable.
+ * GITHUB_WEBHOOK_URL wins; otherwise it is derived from FRONTEND_URL in production only
+ * (a dev machine is normally not reachable from GitHub).
+ */
+export function githubWebhookUrl(): string | null {
+  try {
+    if (config.githubWebhookUrl) {
+      const u = new URL(config.githubWebhookUrl);
+      return u.protocol === 'https:' || u.protocol === 'http:' ? u.toString() : null;
+    }
+    if (!config.isProduction) return null;
+    return `${new URL(config.frontendUrl).origin}/api/github/webhook`;
+  } catch {
+    return null;
+  }
 }

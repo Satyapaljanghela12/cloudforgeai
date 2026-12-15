@@ -6,6 +6,7 @@ import { projectService } from '../services/projectService';
 import { ApiError } from '../utils/ApiError';
 import { startManagedDeploy, stopManagedDeployment, rollbackManaged, managedRuntimeLogs } from '../deployment/managedDeployService';
 import { parseDeployTarget } from '../deployment/deployTarget';
+import { autoEnableOnFirstDeploy } from '../services/autoDeployService';
 
 export const vmController = {
   /**
@@ -84,6 +85,7 @@ export const vmController = {
       if (target === 'managed') {
         // CloudOne hosting: never touches the user's VM.
         const deployment = await startManagedDeploy(userId, projectId);
+        autoEnableOnFirstDeploy(userId, projectId, 'managed', deployment.id);
         res.status(202).json({ success: true, data: { deployment } });
         return;
       }
@@ -108,6 +110,7 @@ export const vmController = {
 
       // Deploy asynchronously
       deployToVM(deployment.id, projectId, userId).catch(() => {});
+      autoEnableOnFirstDeploy(userId, projectId, 'vm', deployment.id);
 
       res.status(202).json({ success: true, data: { deployment } });
     } catch (err) { next(err); }

@@ -365,6 +365,22 @@ const migrations: Migration[] = [
       ALTER TABLE deployments ADD COLUMN IF NOT EXISTS slug TEXT;
     `,
   },
+  {
+    // GitHub push-to-deploy. webhook_secret holds an encryptField envelope.
+    // pending_sha: latest push received while a deploy was running (deployed once it finishes).
+    // auto_deploy_asked: auto-deploy was already offered/enabled once, so manual deploys
+    // never turn it back on after the user switched it off.
+    id: '019_auto_deploy',
+    sql: `
+      ALTER TABLE git_repositories
+        ADD COLUMN IF NOT EXISTS auto_deploy        BOOLEAN NOT NULL DEFAULT false,
+        ADD COLUMN IF NOT EXISTS webhook_id         BIGINT,
+        ADD COLUMN IF NOT EXISTS webhook_secret     TEXT,
+        ADD COLUMN IF NOT EXISTS auto_deploy_target TEXT CHECK (auto_deploy_target IN ('vm','managed')),
+        ADD COLUMN IF NOT EXISTS pending_sha        TEXT,
+        ADD COLUMN IF NOT EXISTS auto_deploy_asked  BOOLEAN NOT NULL DEFAULT false;
+    `,
+  },
 ];
 
 // ── Migration runner ──────────────────────────────────────────────────────────

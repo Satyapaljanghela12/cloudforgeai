@@ -14,6 +14,7 @@ import aiRouter from './routes/ai';
 import githubRouter, { projectGithubRouter } from './routes/github';
 import deploymentRouter, { projectDeploymentRouter } from './routes/deployments';
 import vmRouter, { deploymentActionsRouter, projectDeployRouter } from './routes/vm';
+import { autoDeployController } from './controllers/autoDeployController';
 
 export function createApp(): Application {
   const app = express();
@@ -25,6 +26,15 @@ export function createApp(): Application {
       origin: config.frontendUrl,
       credentials: true, // Required for cookies
     })
+  );
+
+  // GitHub webhook: needs the exact raw bytes for the HMAC check, so it is mounted
+  // before express.json(). No authenticate middleware; the per-project secret is the auth.
+  app.post(
+    '/api/github/webhook',
+    express.raw({ type: 'application/json', limit: '5mb' }),
+    requestLogger,
+    autoDeployController.webhook,
   );
 
   app.use(express.json());

@@ -8,6 +8,7 @@ import { ApiError } from '../utils/ApiError';
 import { config, isManagedHostingConfigured } from '../config/env';
 import { startManagedDeploy, stopManagedDeployment } from '../deployment/managedDeployService';
 import { parseDeployTarget } from '../deployment/deployTarget';
+import { autoEnableOnFirstDeploy } from '../services/autoDeployService';
 
 export const deploymentController = {
 
@@ -43,6 +44,7 @@ export const deploymentController = {
       if (target === 'managed') {
         // CloudOne hosting: never touches the user's VM or the local Docker flow.
         const deployment = await startManagedDeploy(userId, projectId);
+        autoEnableOnFirstDeploy(userId, projectId, 'managed', deployment.id);
         res.status(202).json({ success: true, data: { deployment, target: 'managed' } });
         return;
       }
@@ -55,6 +57,7 @@ export const deploymentController = {
         const version = await deploymentRepository.getNextVersion(projectId);
         const deployment = await deploymentRepository.create({ projectId, userId, version, target: 'vm' });
         deployToVM(deployment.id, projectId, userId).catch(() => {});
+        autoEnableOnFirstDeploy(userId, projectId, 'vm', deployment.id);
         res.status(202).json({ success: true, data: { deployment, target: 'vm' } });
         return;
       }
@@ -70,6 +73,7 @@ export const deploymentController = {
       if (hasVM) {
         // VM deploy — SSH into AWS EC2, build + run on the VM
         deployToVM(deployment.id, projectId, userId).catch(() => {});
+        autoEnableOnFirstDeploy(userId, projectId, 'vm', deployment.id);
       } else {
         // Local deploy — build + run Docker container on this machine
         deployProject(deployment.id, projectId, userId).catch(() => {});

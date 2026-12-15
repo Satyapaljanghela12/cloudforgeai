@@ -21,6 +21,7 @@ import { locked, writeConfig } from './domainProxy';
 import { ApplicationFailure, messageOf, redactor, safePath } from './repairWorkspace';
 import { pushImage, removeLocalImage, retagImage } from './ecrService';
 import { imageTag, isSafeHostname, isSafeSlug, managedContainerName, managedHostname, managedSlug } from './managedNaming';
+import { runPendingAutoDeploy } from '../services/autoDeployService';
 
 /**
  * CloudOne managed hosting: build on the backend host, push to ECR, run on the
@@ -258,7 +259,10 @@ async function ensureTls(ssh: Ssh, slug: string, addLog: (m: string) => Promise<
   if (email && !canIssue) await addLog('⚠ CERTBOT_EMAIL is not a valid address; skipping HTTPS setup.');
   const issue = canIssue
     ? `if ! grep -q ssl_certificate ${n.siteFile}; then
-  certbot --nginx -d ${n.host} --non-interactive --agree-tos -m ${email} --redirect --keep-until-expiring >/dev/null 2>&1 || echo "__CERTBOT_FAILED__"
+  if ! CB_OUT=$(certbot --nginx -d ${n.host} --non-interactive --agree-tos -m ${email} --redirect --keep-until-expiring 2>&1); then
+    echo "__CERTBOT_FAILED__"
+    printf '%s\\n' "$CB_OUT" | grep -v '^ *$' | tail -n 8 | sed 's/^/__CB__/'
+  fi
 fi
 `
     : '';
@@ -267,7 +271,11 @@ fi
       await addLog('⚠ HTTPS check failed: ' + messageOf(err).slice(0, 500));
       return '__TLS_NO__';
     });
-  if (out.includes('__CERTBOT_FAILED__')) await addLog('⚠ Certbot could not issue a certificate; serving over HTTP for now.');
+  if (out.includes('__CERTBOT_FAILED__')) {
+    await addLog('⚠ Certbot could not issue a certificate; serving over HTTP for now.');
+    const reason = out.split('\n').filter((l) => l.startsWith('__CB__')).map((l) => '  ' + l.slice(6)).join('\n');
+    if (reason) await addLog(reason.slice(-1500));
+  }
   return out.includes('__TLS_YES__');
 }
 
@@ -481,6 +489,8 @@ async function buildAndRun(deploymentId: string, projectId: string, userId: stri
     if (scratch) await fsp.rm(scratch, { recursive: true, force: true }).catch(() => {});
     if (localRef) await removeLocalImage(getDeploymentDocker(), localRef);
     await lease?.release().catch(() => {});
+    // A push that arrived during this deploy is deployed now (it only enqueues a new job).
+    try { await runPendingAutoDeploy(projectId); } catch { /* best-effort */ }
   }
 }
 

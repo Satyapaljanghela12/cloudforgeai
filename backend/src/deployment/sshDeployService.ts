@@ -14,6 +14,7 @@ import { checkSource, probe, smokeImage, type RepairEvent } from './repairValida
 import { createHash } from 'node:crypto';
 import { normalizeHostname, targetAddress } from './domainDns';
 import { installDomain, updateDomainBackend, stopDomainBackend } from './domainProxy';
+import { runPendingAutoDeploy } from '../services/autoDeployService';
 
 // ── Dockerfile generation ─────────────────────────────────────────────────────
 
@@ -422,7 +423,11 @@ export async function deployToVM(deploymentId: string, projectId: string, userId
     await deploymentRepository.update(deploymentId,{status:'failed',error:message.slice(-4000)});
   } finally {
     try { await cleanup?.(); } catch { logger.warn('Deployment scratch cleanup failed',{deploymentId}); }
-    await lease?.release();
+    try { await lease?.release(); }
+    finally {
+      // A push that arrived during this deploy is deployed now (after the lease is free).
+      try { await runPendingAutoDeploy(projectId); } catch { /* best-effort */ }
+    }
   }
 }
 

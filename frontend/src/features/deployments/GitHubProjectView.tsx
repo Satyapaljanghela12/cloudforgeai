@@ -3,7 +3,7 @@ import { useLocation, useNavigate, useParams } from 'react-router-dom';
 import { projectService } from '../../services/projectService';
 import { deploymentService } from '../../services/deploymentService';
 import { githubService } from '../../services/githubService';
-import type { Deployment, DeployTarget, EnvVarSummary, ProjectSource } from '../../services/deploymentService';
+import type { AutoDeployStatus, Deployment, DeployTarget, EnvVarSummary, ProjectSource } from '../../services/deploymentService';
 import DeployTargetModal from './DeployTargetModal';
 import DeployTargetBadge from './DeployTargetBadge';
 import type { Project } from '../../types';
@@ -311,6 +311,9 @@ export default function GitHubProjectView() {
               )}
             </section>
 
+            <AutoDeployCard projectId={project.id} productionTarget={prod?.target ?? null}
+              refreshKey={`${latest?.id ?? ''}:${latest?.status ?? ''}`} />
+
             {logsFor && <LogsPanel logs={logs} logsRef={logsRef} onClose={() => { stopStreamRef.current?.(); setLogsFor(null); }} />}
           </>
         )}
@@ -414,6 +417,86 @@ function RuntimeLogs({ production }: { production: Deployment | null }) {
           );
         })}
       </div>
+    </section>
+  );
+}
+
+/** GitHub push-to-deploy on/off. Re-reads its status when the latest deployment changes. */
+function AutoDeployCard({ projectId, productionTarget, refreshKey }: {
+  projectId: string; productionTarget: DeployTarget | null; refreshKey: string;
+}) {
+  const [status, setStatus] = useState<AutoDeployStatus | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [choosing, setChoosing] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    let cancelled = false;
+    deploymentService.getAutoDeploy(projectId)
+      .then(s => { if (!cancelled) setStatus(s); })
+      .catch(() => {});
+    return () => { cancelled = true; };
+  }, [projectId, refreshKey]);
+
+  async function save(enabled: boolean, target?: DeployTarget) {
+    setSaving(true);
+    setError('');
+    try {
+      setStatus(await deploymentService.setAutoDeploy(projectId, enabled, target));
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setSaving(false);
+    }
+  }
+
+  function toggle() {
+    if (!status) return;
+    if (status.enabled) { void save(false); return; }
+    const target = productionTarget ?? status.target;
+    if (target) void save(true, target);
+    else setChoosing(true);
+  }
+
+  if (!status) return null;
+  const disabled = !status.available || saving;
+  const branch = status.branch ?? 'the default branch';
+
+  return (
+    <section className="border border-gray-800 rounded-lg">
+      <div className="flex items-center justify-between gap-4 px-5 py-4">
+        <div className="min-w-0">
+          <h2 className="font-medium flex items-center gap-2">
+            Auto-deploy
+            {status.enabled && status.target && <DeployTargetBadge target={status.target} />}
+          </h2>
+          <p className="text-sm text-gray-400 mt-1">
+            Auto-deploy on push to <span className="font-mono text-gray-200">{branch}</span>
+          </p>
+          <p className="text-xs text-gray-500 mt-1">
+            {status.available
+              ? status.enabled
+                ? 'Every push to this branch builds and promotes a new production deployment.'
+                : 'Off. Deploy manually with Redeploy, or turn this on to deploy every push.'
+              : status.reason ?? 'Auto-deploy is not available for this project.'}
+          </p>
+        </div>
+        <button type="button" role="switch" aria-checked={status.enabled} aria-label="Auto-deploy on push"
+          onClick={toggle} disabled={disabled}
+          title={status.available ? undefined : status.reason ?? undefined}
+          className={`relative inline-flex h-6 w-11 flex-shrink-0 items-center rounded-full border transition-colors disabled:opacity-50 disabled:cursor-not-allowed ${
+            status.enabled ? 'bg-white border-white' : 'bg-gray-900 border-gray-700'}`}>
+          <span className={`inline-block h-4 w-4 rounded-full transition-transform ${
+            status.enabled ? 'translate-x-6 bg-black' : 'translate-x-1 bg-gray-500'}`} />
+        </button>
+      </div>
+      {error && <div className="bg-red-950 border-t border-red-800 text-red-300 text-sm px-5 py-2 rounded-b-lg">{error}</div>}
+      {choosing && (
+        <DeployTargetModal
+          onClose={() => setChoosing(false)}
+          onConfirm={(target) => save(true, target)}
+        />
+      )}
     </section>
   );
 }

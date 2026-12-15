@@ -1,6 +1,8 @@
 import { projectRepository, Project } from '../repositories/projectRepository';
 import { ApiError } from '../utils/ApiError';
 import { queryOne } from '../db/query';
+import { disableAutoDeploy } from './autoDeployService';
+import { logger } from '../utils/logger';
 
 /**
  * Project service — business logic for project management.
@@ -73,5 +75,10 @@ export const projectService = {
     const routed = await queryOne("SELECT 1 FROM project_domains WHERE project_id=$1 AND status <> 'pending' LIMIT 1", [id]);
     if (routed) throw ApiError.conflict('Remove the project’s custom domains before deleting it.');
     await projectRepository.softDelete(id, userId);
+    // Best-effort: remove the GitHub push webhook so the repo stops calling us.
+    const linked = await queryOne<{ webhook_id: string | null }>('SELECT webhook_id FROM git_repositories WHERE project_id=$1', [id]).catch(() => null);
+    if (linked?.webhook_id != null) {
+      await disableAutoDeploy(userId, id).catch(() => logger.warn('Could not disable auto-deploy for deleted project', { projectId: id }));
+    }
   },
 };

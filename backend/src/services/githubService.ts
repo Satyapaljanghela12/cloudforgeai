@@ -458,6 +458,54 @@ export const githubService = {
     return commit.data.sha;
   },
 
+  /**
+   * Create a push webhook on the repo and return its id. If a hook for the same URL already
+   * exists (e.g. left over from an earlier enable), reuse it and replace its secret.
+   */
+  async createRepoWebhook(token: string, repo: string, url: string, secret: string): Promise<number> {
+    assertRepoName(repo);
+    const hooks = `https://api.github.com/repos/${repo}/hooks`;
+    const hookConfig = { url, content_type: 'json', secret, insecure_ssl: '0' };
+    const findExisting = async (): Promise<number | null> => {
+      const res = await axios.get<Array<{ id: number; config?: { url?: string } }>>(hooks, {
+        headers: ghHeaders(token), params: { per_page: 100 },
+      });
+      return res.data.find((h) => h.config?.url === url)?.id ?? null;
+    };
+    const reuse = async (id: number): Promise<number> => {
+      await axios.patch(`${hooks}/${id}`, { active: true, events: ['push'], config: hookConfig }, { headers: ghHeaders(token) });
+      return id;
+    };
+
+    const existing = await findExisting();
+    if (existing !== null) return reuse(existing);
+    try {
+      const res = await axios.post<{ id: number }>(
+        hooks,
+        { name: 'web', events: ['push'], active: true, config: hookConfig },
+        { headers: ghHeaders(token) },
+      );
+      return res.data.id;
+    } catch (err) {
+      // 422 "Hook already exists on this repository": created concurrently, reuse it.
+      if ((err as { response?: { status?: number } }).response?.status !== 422) throw err;
+      const id = await findExisting();
+      if (id === null) throw err;
+      return reuse(id);
+    }
+  },
+
+  /** Remove a repo webhook. A hook that's already gone counts as removed. */
+  async deleteRepoWebhook(token: string, repo: string, hookId: number): Promise<void> {
+    assertRepoName(repo);
+    if (!Number.isSafeInteger(hookId) || hookId <= 0) throw new Error('Invalid webhook id');
+    try {
+      await axios.delete(`https://api.github.com/repos/${repo}/hooks/${hookId}`, { headers: ghHeaders(token) });
+    } catch (err) {
+      if ((err as { response?: { status?: number } }).response?.status !== 404) throw err;
+    }
+  },
+
   /** Download a commit as a gzipped tarball (one top-level folder inside). */
   async downloadTarball(accessToken: string, fullName: string, sha: string): Promise<Buffer> {
     const res = await axios.get<ArrayBuffer>(`https://api.github.com/repos/${fullName}/tarball/${sha}`, {
@@ -468,6 +516,15 @@ export const githubService = {
     return Buffer.from(res.data);
   },
 };
+
+/** Same "owner/name" shape the importer accepts; checked before a repo goes into a URL. */
+export const REPO_NAME_RE = /^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/;
+
+function assertRepoName(repo: string): void {
+  if (!REPO_NAME_RE.test(repo) || repo.split('/').some((p) => p === '.' || p === '..')) {
+    throw new Error('Invalid repository name');
+  }
+}
 
 function ghHeaders(accessToken: string) {
   return { Authorization: `Bearer ${accessToken}`, Accept: 'application/vnd.github+json', 'X-GitHub-Api-Version': '2022-11-28' };

@@ -38,6 +38,16 @@ export interface ProjectSource {
   latest: Deployment | null;
 }
 
+/** GitHub push-to-deploy state for an imported project. */
+export interface AutoDeployStatus {
+  available: boolean;
+  /** Why it's unavailable (null when available). */
+  reason: string | null;
+  enabled: boolean;
+  target: DeployTarget | null;
+  branch: string | null;
+}
+
 export interface EnvVarSummary {
   key: string;
   updatedAt: string;
@@ -105,6 +115,18 @@ export const deploymentService = {
 
   async getSource(projectId: string): Promise<ProjectSource> {
     const res = await api.get<{ success: boolean; data: ProjectSource }>(`/projects/${projectId}/source`);
+    return res.data.data;
+  },
+
+  async getAutoDeploy(projectId: string): Promise<AutoDeployStatus> {
+    const res = await api.get<{ success: boolean; data: AutoDeployStatus }>(`/projects/${projectId}/auto-deploy`);
+    return res.data.data;
+  },
+
+  async setAutoDeploy(projectId: string, enabled: boolean, target?: DeployTarget): Promise<AutoDeployStatus> {
+    const res = await api.post<{ success: boolean; data: AutoDeployStatus }>(
+      `/projects/${projectId}/auto-deploy`, target ? { enabled, target } : { enabled }
+    );
     return res.data.data;
   },
 
